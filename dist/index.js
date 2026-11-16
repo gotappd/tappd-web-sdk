@@ -2637,45 +2637,34 @@ export class TappdSDK {
             const bannerEl = document.createElement('div');
             bannerEl.id = `tappd-banner-${banner._id}`;
             bannerEl.className = 'tappd-banner';
-            // Apply design styles
             const design = variant.design || {};
+            const content = variant.content || {};
+            const config = variant.config || {};
+            const fontSize = design.fontSize || '16px';
+            const padding = design.padding || '16px';
+            // Layouts: horizontal (bar, the default), vertical (stacked), split (image fills one side),
+            // background (image behind the text). Anything else falls back to the bar.
+            const layout = ['vertical', 'split', 'background'].includes(design.layout) ? design.layout : 'horizontal';
+            const align = design.textAlign === 'center' ? 'center' : design.textAlign === 'left' ? 'left' : (layout === 'vertical' || layout === 'background' ? 'center' : 'left');
+            const imageRight = design.imagePosition === 'right';
+            const hasImage = !!content.imageUrl;
             bannerEl.style.backgroundColor = design.backgroundColor || '#ffffff';
             bannerEl.style.color = design.textColor || '#000000';
-            bannerEl.style.padding = design.padding || '16px';
             bannerEl.style.margin = design.margin || '0';
             bannerEl.style.borderRadius = design.borderRadius || '4px';
             bannerEl.style.fontFamily = design.fontFamily || 'Arial, sans-serif';
-            bannerEl.style.fontSize = design.fontSize || '16px';
-            bannerEl.style.display = 'flex';
-            bannerEl.style.alignItems = 'center';
-            bannerEl.style.justifyContent = 'space-between';
+            bannerEl.style.fontSize = fontSize;
             bannerEl.style.width = '100%';
             bannerEl.style.boxSizing = 'border-box';
-            // Create content container
-            const contentContainer = document.createElement('div');
-            contentContainer.style.display = 'flex';
-            contentContainer.style.alignItems = 'center';
-            contentContainer.style.flex = '1';
-            contentContainer.style.gap = '16px';
-            // Add image if present
-            const content = variant.content || {};
-            if (content.imageUrl) {
-                const img = document.createElement('img');
-                img.src = content.imageUrl;
-                img.alt = content.title || '';
-                img.style.maxHeight = '60px';
-                img.style.maxWidth = '100px';
-                img.style.objectFit = 'contain';
-                contentContainer.appendChild(img);
-            }
-            // Add text content
+            bannerEl.style.position = 'relative';
+            bannerEl.style.overflow = layout === 'horizontal' ? '' : 'hidden';
+            // Text block
             const textContainer = document.createElement('div');
-            textContainer.style.flex = '1';
             if (content.title) {
                 const title = document.createElement('h3');
                 title.textContent = content.title;
                 title.style.margin = '0 0 8px 0';
-                title.style.fontSize = design.fontSize || '16px';
+                title.style.fontSize = layout === 'horizontal' ? fontSize : `calc(${fontSize} * 1.25)`;
                 title.style.fontWeight = 'bold';
                 textContainer.appendChild(title);
             }
@@ -2685,10 +2674,10 @@ export class TappdSDK {
                 message.style.margin = '0';
                 textContainer.appendChild(message);
             }
-            contentContainer.appendChild(textContainer);
-            // Add CTA button if present
+            // CTA button
+            let ctaButton = null;
             if (content.cta && content.cta.text) {
-                const ctaButton = document.createElement('button');
+                ctaButton = document.createElement('button');
                 ctaButton.textContent = content.cta.text;
                 ctaButton.style.backgroundColor = design.ctaBackgroundColor || '#007bff';
                 ctaButton.style.color = design.ctaTextColor || '#ffffff';
@@ -2696,14 +2685,12 @@ export class TappdSDK {
                 ctaButton.style.padding = '8px 16px';
                 ctaButton.style.borderRadius = '4px';
                 ctaButton.style.cursor = 'pointer';
-                ctaButton.style.marginLeft = '16px';
-                ctaButton.style.fontSize = design.fontSize || '16px';
+                ctaButton.style.fontSize = fontSize;
                 ctaButton.addEventListener('click', () => __awaiter(this, void 0, void 0, function* () {
                     const stored = this.renderedBanners.get(banner._id);
                     if (stored) {
                         yield this.trackBannerClick(banner._id, stored.displayId);
                     }
-                    // Handle CTA action
                     if (content.cta.action === 'link' && content.cta.link) {
                         window.location.href = content.cta.link;
                     }
@@ -2711,11 +2698,143 @@ export class TappdSDK {
                         yield this.dismissBannerElement(banner._id);
                     }
                 }));
-                contentContainer.appendChild(ctaButton);
             }
-            bannerEl.appendChild(contentContainer);
+            const makeImage = () => {
+                const img = document.createElement('img');
+                img.src = content.imageUrl;
+                img.alt = content.title || '';
+                img.style.display = 'block';
+                return img;
+            };
+            // Re-applied when the spot changes size, so split banners stack on narrow screens.
+            let applyResponsive = null;
+            if (layout === 'horizontal') {
+                bannerEl.style.padding = padding;
+                bannerEl.style.display = 'flex';
+                bannerEl.style.alignItems = 'center';
+                bannerEl.style.justifyContent = 'space-between';
+                const contentContainer = document.createElement('div');
+                contentContainer.style.display = 'flex';
+                contentContainer.style.alignItems = 'center';
+                contentContainer.style.flex = '1';
+                contentContainer.style.gap = '16px';
+                if (hasImage) {
+                    const img = makeImage();
+                    img.style.maxHeight = '60px';
+                    img.style.maxWidth = '100px';
+                    img.style.objectFit = 'contain';
+                    contentContainer.appendChild(img);
+                }
+                textContainer.style.flex = '1';
+                contentContainer.appendChild(textContainer);
+                if (ctaButton) {
+                    ctaButton.style.marginLeft = '16px';
+                    contentContainer.appendChild(ctaButton);
+                }
+                bannerEl.appendChild(contentContainer);
+                // On narrow spots (phones) let the button drop to its own line instead of squeezing the text.
+                const cta = ctaButton;
+                applyResponsive = () => {
+                    const narrow = bannerEl.clientWidth > 0 && bannerEl.clientWidth < 480;
+                    contentContainer.style.flexWrap = narrow ? 'wrap' : '';
+                    textContainer.style.flex = narrow ? '1 1 160px' : '1';
+                    if (cta)
+                        cta.style.marginLeft = narrow ? '0' : '16px';
+                };
+            }
+            else if (layout === 'vertical') {
+                bannerEl.style.padding = padding;
+                bannerEl.style.display = 'flex';
+                bannerEl.style.flexDirection = 'column';
+                bannerEl.style.alignItems = align === 'center' ? 'center' : 'flex-start';
+                bannerEl.style.textAlign = align;
+                bannerEl.style.gap = '12px';
+                if (hasImage) {
+                    const img = makeImage();
+                    img.style.maxWidth = '100%';
+                    img.style.maxHeight = '160px';
+                    img.style.objectFit = 'contain';
+                    bannerEl.appendChild(img);
+                }
+                bannerEl.appendChild(textContainer);
+                if (ctaButton)
+                    bannerEl.appendChild(ctaButton);
+            }
+            else if (layout === 'split') {
+                bannerEl.style.display = 'flex';
+                bannerEl.style.alignItems = 'stretch';
+                const body = document.createElement('div');
+                body.style.flex = '1';
+                body.style.padding = padding;
+                body.style.display = 'flex';
+                body.style.flexDirection = 'column';
+                body.style.justifyContent = 'center';
+                body.style.alignItems = align === 'center' ? 'center' : 'flex-start';
+                body.style.textAlign = align;
+                body.style.gap = '12px';
+                body.appendChild(textContainer);
+                if (ctaButton)
+                    body.appendChild(ctaButton);
+                // The image fills its side and is cropped to fit; the text decides the height (at least 160px).
+                let media = null;
+                if (hasImage) {
+                    media = document.createElement('div');
+                    media.style.position = 'relative';
+                    media.style.minHeight = '160px';
+                    media.style.flexShrink = '0';
+                    const img = makeImage();
+                    img.style.position = 'absolute';
+                    img.style.inset = '0';
+                    img.style.width = '100%';
+                    img.style.height = '100%';
+                    img.style.objectFit = 'cover';
+                    media.appendChild(img);
+                    bannerEl.appendChild(media);
+                }
+                bannerEl.appendChild(body);
+                applyResponsive = () => {
+                    const narrow = bannerEl.clientWidth > 0 && bannerEl.clientWidth < 560;
+                    bannerEl.style.flexDirection = narrow ? 'column' : (imageRight ? 'row-reverse' : 'row');
+                    if (media) {
+                        media.style.width = narrow ? '100%' : '40%';
+                        media.style.height = narrow ? '160px' : '';
+                    }
+                };
+            }
+            else {
+                // background: the image covers the banner, tinted with the background color so text stays readable
+                bannerEl.style.padding = `calc(${padding} * 2) ${padding}`;
+                bannerEl.style.minHeight = '160px';
+                bannerEl.style.display = 'flex';
+                bannerEl.style.flexDirection = 'column';
+                bannerEl.style.justifyContent = 'center';
+                bannerEl.style.alignItems = align === 'center' ? 'center' : 'flex-start';
+                bannerEl.style.textAlign = align;
+                bannerEl.style.gap = '12px';
+                if (hasImage) {
+                    const bg = document.createElement('div');
+                    bg.style.position = 'absolute';
+                    bg.style.inset = '0';
+                    bg.style.backgroundImage = `url("${String(content.imageUrl).replace(/"/g, '%22')}")`;
+                    bg.style.backgroundSize = 'cover';
+                    bg.style.backgroundPosition = 'center';
+                    const tint = document.createElement('div');
+                    tint.style.position = 'absolute';
+                    tint.style.inset = '0';
+                    tint.style.backgroundColor = design.backgroundColor || '#000000';
+                    const opacity = Number(design.overlayOpacity);
+                    tint.style.opacity = String(Number.isFinite(opacity) ? Math.min(90, Math.max(0, opacity)) / 100 : 0.5);
+                    bannerEl.appendChild(bg);
+                    bannerEl.appendChild(tint);
+                }
+                textContainer.style.position = 'relative';
+                bannerEl.appendChild(textContainer);
+                if (ctaButton) {
+                    ctaButton.style.position = 'relative';
+                    bannerEl.appendChild(ctaButton);
+                }
+            }
             // Add close button if dismissible
-            const config = variant.config || {};
             if (config.dismissible && config.closeButton !== false) {
                 const closeButton = document.createElement('button');
                 closeButton.innerHTML = '×';
@@ -2724,8 +2843,17 @@ export class TappdSDK {
                 closeButton.style.fontSize = '24px';
                 closeButton.style.cursor = 'pointer';
                 closeButton.style.padding = '0 8px';
-                closeButton.style.marginLeft = '16px';
                 closeButton.style.color = design.textColor || '#000000';
+                if (layout === 'horizontal') {
+                    closeButton.style.marginLeft = '16px';
+                }
+                else {
+                    closeButton.style.position = 'absolute';
+                    closeButton.style.top = '8px';
+                    closeButton.style.right = '8px';
+                    closeButton.style.lineHeight = '1';
+                    closeButton.style.zIndex = '1';
+                }
                 closeButton.setAttribute('aria-label', 'Dismiss');
                 closeButton.addEventListener('click', () => __awaiter(this, void 0, void 0, function* () {
                     yield this.dismissBannerElement(banner._id);
@@ -2750,6 +2878,18 @@ export class TappdSDK {
             }
             // Append to container
             targetElement.appendChild(bannerEl);
+            if (applyResponsive) {
+                const run = applyResponsive;
+                run();
+                if (typeof ResizeObserver !== 'undefined') {
+                    const ro = new ResizeObserver(() => {
+                        if (!bannerEl.isConnected)
+                            return ro.disconnect();
+                        run();
+                    });
+                    ro.observe(bannerEl);
+                }
+            }
             // Track display and store displayId
             const displayId = yield this.trackBannerDisplay(banner._id, variant._id, selector);
             this.renderedBanners.set(banner._id, { displayId, element: bannerEl });
