@@ -444,6 +444,9 @@ export declare class TappdSDK {
     private static readonly PUSH_PROMPT_DISMISSED_KEY;
     private static readonly PUSH_PROMPT_SNOOZE_MS;
     private static readonly PUSH_ENDPOINT_KEY;
+    private static readonly PUSH_OPTED_OUT_KEY;
+    private isPushOptedOut;
+    private setPushOptedOut;
     private getStoredPushEndpoint;
     private setStoredPushEndpoint;
     /** Tell Tappd a subscription is gone so the profile stops showing it as active. */
@@ -525,6 +528,11 @@ export declare class TappdSDK {
      * Show slidedown prompt
      */
     private showSlidedownPrompt;
+    /**
+     * Popup for visitors who blocked notifications: the browser won't show its permission
+     * dialog again, so explain how to allow them from the site settings.
+     */
+    private showBlockedPrompt;
     /**
      * Show bell prompt (persistent widget)
      */

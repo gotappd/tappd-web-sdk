@@ -2174,6 +2174,25 @@ export class TappdSDK {
         style.textContent = getStyles();
         document.head.appendChild(style);
     }
+    isPushOptedOut() {
+        try {
+            return localStorage.getItem(TappdSDK.PUSH_OPTED_OUT_KEY) === '1';
+        }
+        catch (_a) {
+            return false;
+        }
+    }
+    setPushOptedOut(optedOut) {
+        try {
+            if (optedOut)
+                localStorage.setItem(TappdSDK.PUSH_OPTED_OUT_KEY, '1');
+            else
+                localStorage.removeItem(TappdSDK.PUSH_OPTED_OUT_KEY);
+        }
+        catch (_a) {
+            // localStorage not available
+        }
+    }
     getStoredPushEndpoint() {
         try {
             return localStorage.getItem(TappdSDK.PUSH_ENDPOINT_KEY);
@@ -2453,6 +2472,7 @@ export class TappdSDK {
                 }
                 this.pushSubscription = subscription;
                 yield this.sendSubscriptionToServer(subscription);
+                this.setPushOptedOut(false);
                 this.log('[Tappd SDK] Successfully subscribed to push notifications');
                 return subscription;
             }
@@ -2471,6 +2491,8 @@ export class TappdSDK {
             try {
                 if (!this.isPushSupported() || Notification.permission !== 'granted')
                     return;
+                if (this.isPushOptedOut())
+                    return; // they unsubscribed; only a prompt click re-subscribes
                 const config = yield this.getWebPushConfig();
                 if (!config.enabled)
                     return;
@@ -2535,6 +2557,7 @@ export class TappdSDK {
                     }
                     this.pushSubscription = null;
                     this.setStoredPushEndpoint(null);
+                    this.setPushOptedOut(true);
                     this.log('[Tappd SDK] Successfully unsubscribed from push notifications');
                 }
             }
@@ -2570,12 +2593,14 @@ export class TappdSDK {
                 }
                 yield this.reportPushEndpointRemoved(storedEndpoint);
             }
-            if (Notification.permission === 'granted') {
+            const permission = Notification.permission;
+            if (permission === 'granted' && !this.isPushOptedOut()) {
                 yield this.syncPushSubscription();
                 return;
             }
-            if (Notification.permission === 'denied')
-                return;
+            // Ask again when: never asked ('default'), unsubscribed with permission still
+            // granted (opted out), or blocked in browser settings ('denied': the browser won't
+            // show its dialog again, so the popup explains how to re-enable instead).
             if (!this.autoPromptPush)
                 return;
             const prompt = config.prompt;
@@ -2585,6 +2610,14 @@ export class TappdSDK {
             }
             if (this.isPushPromptSnoozed())
                 return;
+            if (permission === 'denied') {
+                const delayMs = Math.max(0, Number(prompt.delaySeconds) || 0) * 1000;
+                window.setTimeout(() => {
+                    if (Notification.permission === 'denied')
+                        this.showBlockedPrompt(config);
+                }, delayMs);
+                return;
+            }
             // Register the worker before asking: if it can't be served on this site, push can't
             // work, so don't ask for a permission we couldn't use. Registering needs no permission,
             // and doing it now keeps the click → permission dialog path fast (Safari needs that).
@@ -2597,7 +2630,9 @@ export class TappdSDK {
             }
             const delayMs = Math.max(0, Number(prompt.delaySeconds) || 0) * 1000;
             window.setTimeout(() => {
-                if (Notification.permission !== 'default')
+                if (Notification.permission === 'denied')
+                    return;
+                if (Notification.permission === 'granted' && !this.isPushOptedOut())
                     return;
                 const type = prompt.type === 'custom' ? 'slidedown' : prompt.type;
                 this.showPermissionPrompt(type).catch(() => { });
@@ -2634,7 +2669,9 @@ export class TappdSDK {
                     return;
                 }
                 if (Notification.permission === 'denied') {
-                    throw new Error('Notification permission has been denied. Please enable it in browser settings.');
+                    // The browser won't ask again; explain how to turn notifications back on.
+                    this.showBlockedPrompt(yield this.getWebPushConfig());
+                    return;
                 }
                 if (yield this.isSubscribed()) {
                     this.log('[Tappd SDK] User is already subscribed to push notifications');
@@ -2761,6 +2798,66 @@ export class TappdSDK {
         buttonContainer.appendChild(allowButton);
         body.appendChild(buttonContainer);
         prompt.appendChild(body);
+        document.body.appendChild(prompt);
+        this.promptElement = prompt;
+    }
+    /**
+     * Popup for visitors who blocked notifications: the browser won't show its permission
+     * dialog again, so explain how to allow them from the site settings.
+     */
+    showBlockedPrompt(config) {
+        this.hidePermissionPrompt();
+        const siteName = config.siteName;
+        const prompt = document.createElement('div');
+        prompt.id = 'tappd-blocked-prompt';
+        prompt.setAttribute('role', 'dialog');
+        prompt.setAttribute('aria-live', 'polite');
+        prompt.style.cssText = `
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 32px);
+      max-width: 440px;
+      box-sizing: border-box;
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
+      z-index: 2147483000;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    `;
+        const title = document.createElement('div');
+        title.textContent = siteName ? `Notifications from ${siteName} are blocked` : 'Notifications are blocked';
+        title.style.cssText = 'font-size: 14px; font-weight: 600; color: #111827;';
+        const message = document.createElement('div');
+        message.textContent =
+            'To get offers and updates, click the icon at the left of the address bar, open the site settings and set Notifications to Allow. Then reload this page.';
+        message.style.cssText = 'margin-top: 6px; font-size: 13px; line-height: 1.45; color: #374151;';
+        const buttonContainer = document.createElement('div');
+        buttonContainer.style.cssText = 'display: flex; justify-content: flex-end; margin-top: 12px;';
+        const okButton = document.createElement('button');
+        okButton.type = 'button';
+        okButton.textContent = 'Got it';
+        okButton.style.cssText = `
+      padding: 8px 16px;
+      background: #111827;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+    `;
+        okButton.onclick = () => {
+            this.snoozePushPrompt();
+            this.hidePermissionPrompt();
+        };
+        buttonContainer.appendChild(okButton);
+        prompt.appendChild(title);
+        prompt.appendChild(message);
+        prompt.appendChild(buttonContainer);
         document.body.appendChild(prompt);
         this.promptElement = prompt;
     }
@@ -3369,5 +3466,8 @@ TappdSDK.PUSH_PROMPT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
 // Endpoint last registered with Tappd from this browser. Browsers don't tell the site
 // when notifications are turned off in settings, so the next visit uses this to report it.
 TappdSDK.PUSH_ENDPOINT_KEY = '_tappd_push_endpoint';
+// Set when the visitor unsubscribes while permission stays granted, so the SDK asks
+// again instead of silently re-subscribing them on the next page load.
+TappdSDK.PUSH_OPTED_OUT_KEY = '_tappd_push_opted_out';
 export default TappdSDK;
 //# sourceMappingURL=index.js.map
