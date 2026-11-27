@@ -5,6 +5,7 @@
  * Output layout (upload cdn/ to your CDN origin, e.g. cdn.tappd.io):
  *   web-sdk/v1/tappd-sdk.min.js          — latest v1 line (mutable alias)
  *   web-sdk/v1/tappd-sdk.min.js.map
+ *   web-sdk/v1/tappd-sw.js               — push service worker (importScripts'd by sites)
  *   web-sdk/1.0.5/tappd-sdk.min.js       — immutable version pin
  *   web-sdk/1.0.5/tappd-sdk.min.js.map
  *   manifest.json
@@ -22,6 +23,7 @@ const CDN_BASE = process.env.TAPPD_CDN_BASE || 'https://cdn.tappd.io';
 
 const distMin = path.join(pkgRoot, 'dist', 'tappd-sdk.min.js');
 const distMap = path.join(pkgRoot, 'dist', 'tappd-sdk.min.js.map');
+const swSource = path.join(pkgRoot, 'sw', 'tappd-sw.js');
 const cdnRoot = path.join(pkgRoot, 'cdn');
 
 function sha384Base64(filePath) {
@@ -35,6 +37,7 @@ function copyBundle(destDir) {
   if (fs.existsSync(distMap)) {
     fs.copyFileSync(distMap, path.join(destDir, 'tappd-sdk.min.js.map'));
   }
+  fs.copyFileSync(swSource, path.join(destDir, 'tappd-sw.js'));
 }
 
 console.log(`Building @tappd/web-sdk@${version} CDN bundle…`);
@@ -73,6 +76,13 @@ const manifest = {
       urls: {
         latest: latestUrl,
         versioned: versionedUrl,
+      },
+    },
+    'tappd-sw.js': {
+      bytes: fs.statSync(swSource).size,
+      urls: {
+        latest: `${CDN_BASE}/web-sdk/v1/tappd-sw.js`,
+        versioned: `${CDN_BASE}/web-sdk/${version}/tappd-sw.js`,
       },
     },
   },

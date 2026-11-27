@@ -36,6 +36,34 @@ export interface TappdConfig {
   messageFetchDedupeMs?: number;
   /** Show signup forms (popups) set up in the dashboard (default: true). */
   enableSignupForms?: boolean;
+  /**
+   * Same-origin URL of the push service worker (default '/sw.js'). On Shopify the
+   * Tappd embed passes '/apps/tappd/sw.js' (served through the app proxy).
+   */
+  serviceWorkerPath?: string;
+  /** Service worker scope (default: the worker's directory). */
+  serviceWorkerScope?: string;
+  /**
+   * Show the push opt-in prompt automatically when auto-prompt is on in the dashboard
+   * (default: true). Set false to only prompt via showPermissionPrompt().
+   */
+  autoPromptPush?: boolean;
+}
+
+/** Web push settings returned by GET /web-push/config */
+export interface WebPushConfig {
+  enabled: boolean;
+  publicKey?: string;
+  siteName?: string | null;
+  icon?: string | null;
+  prompt?: {
+    enabled: boolean;
+    autoPrompt: boolean;
+    type: 'slidedown' | 'bell' | 'native' | 'custom';
+    delaySeconds: number;
+    slidedown?: { actionMessage?: string | null; acceptButton?: string | null; cancelButton?: string | null };
+    bell?: { position?: 'bottom-right' | 'bottom-left'; text?: string | null; colors?: { bell?: string; pulse?: string } };
+  };
 }
 
 export interface CustomerAttributes {
@@ -118,6 +146,10 @@ export class TappdSDK {
   private pushSubscription: PushSubscription | null = null;
   private serviceWorkerRegistration: ServiceWorkerRegistration | null = null;
   private promptElement: HTMLElement | null = null;
+  private serviceWorkerPath: string;
+  private serviceWorkerScope?: string;
+  private autoPromptPush: boolean;
+  private webPushConfigPromise: Promise<WebPushConfig> | null = null;
   private renderedBanners: Map<string, { displayId: string; element: HTMLElement }> = new Map();
   private signupForms: SignupForms | null = null;
 
@@ -138,6 +170,12 @@ export class TappdSDK {
       config.messageFetchDedupeMs !== undefined ? Math.max(0, config.messageFetchDedupeMs) : 2000;
     this.inactivityThreshold = (config.inactivityThreshold || 300) * 1000; // Convert to milliseconds, default: 5 minutes
     this.messageContainerId = config.messageContainerId;
+    // Shopify storefronts can't serve /sw.js; the Tappd app proxy serves /apps/tappd/sw.js.
+    const isShopifyStorefront = typeof window !== 'undefined' && !!(window as any).Shopify?.shop;
+    this.serviceWorkerPath =
+      config.serviceWorkerPath || (isShopifyStorefront ? '/apps/tappd/sw.js' : '/sw.js');
+    this.serviceWorkerScope = config.serviceWorkerScope;
+    this.autoPromptPush = config.autoPromptPush !== false;
 
     if (!this.appId) {
       throw new Error('App ID is required');
@@ -168,6 +206,15 @@ export class TappdSDK {
 
     // Attribution: flush offline queue when back online / on init
     this.setupAttributionSync();
+
+    // Web push: keep an existing subscription linked, or schedule the opt-in prompt
+    if (typeof window !== 'undefined') {
+      const startPush = () => {
+        this.initializeWebPush().catch((err) => this.log('[Tappd SDK] Web push init error:', err));
+      };
+      if (document.readyState === 'complete') startPush();
+      else window.addEventListener('load', startPush, { once: true });
+    }
 
     this.log('[Tappd SDK] Initialized with App ID:', this.appId.substring(0, 15) + '...');
     
@@ -613,6 +660,9 @@ export class TappdSDK {
       }
 
       this.log('[Tappd SDK] Customer identified:', attributes.external_id);
+
+      // Move an anonymous push subscription onto the identified customer
+      this.syncPushSubscription().catch(() => {});
 
       this.persistSessionHeartbeat().catch((err) => {
         this.log('[Tappd SDK] session/heartbeat after identify failed:', err);
@@ -2404,31 +2454,166 @@ export class TappdSDK {
 
   /**
    * Web Push Methods
+   *
+   * Flow: initializeWebPush() fetches /web-push/config on load. If push is on and the
+   * dashboard's auto-prompt is enabled, the configured prompt (slidedown, bell or native)
+   * is shown after the configured delay to visitors who have not decided yet. Accepting
+   * asks the browser for permission, registers the service worker, subscribes, and sends
+   * the subscription to /web-push/subscribe with the visitor's identity (or anonymousId).
    */
+
+  private static readonly PUSH_PROMPT_DISMISSED_KEY = '_tappd_push_prompt_dismissed_at';
+  private static readonly PUSH_PROMPT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
+
+  private isPushSupported(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      'PushManager' in window &&
+      'Notification' in window &&
+      window.isSecureContext !== false
+    );
+  }
+
+  /**
+   * Fetch the app's web push settings (cached for the page's lifetime).
+   */
+  async getWebPushConfig(): Promise<WebPushConfig> {
+    if (!this.webPushConfigPromise) {
+      this.webPushConfigPromise = fetch(`${this.apiUrl}/web-push/config`, {
+        method: 'GET',
+        headers: { 'X-App-Id': this.appId },
+      })
+        .then(async (response) => {
+          if (!response.ok) return { enabled: false } as WebPushConfig;
+          const body = await response.json();
+          return (body?.data || { enabled: false }) as WebPushConfig;
+        })
+        .catch((error) => {
+          this.log('Error loading web push config:', error);
+          this.webPushConfigPromise = null; // retry on next call
+          return { enabled: false } as WebPushConfig;
+        });
+    }
+    return this.webPushConfigPromise;
+  }
 
   /**
    * Get VAPID public key from server
    * @returns {Promise<string>} VAPID public key
    */
   async getVapidPublicKey(): Promise<string> {
+    const config = await this.getWebPushConfig();
+    if (config.enabled && config.publicKey) {
+      return config.publicKey;
+    }
+
+    const response = await fetch(`${this.apiUrl}/web-push/vapid-public-key`, {
+      method: 'GET',
+      headers: { 'X-App-Id': this.appId },
+    });
+    if (!response.ok) {
+      throw new Error(`Failed to get VAPID public key: ${response.statusText}`);
+    }
+    const data = await response.json();
+    return data.data?.publicKey || data.publicKey;
+  }
+
+  /**
+   * Service worker URL with app ID and API URL in the query string, which the worker
+   * reads to report notification clicks.
+   */
+  private getServiceWorkerUrl(): string {
+    const base = this.serviceWorkerPath;
+    const sep = base.indexOf('?') === -1 ? '?' : '&';
+    return `${base}${sep}appId=${encodeURIComponent(this.appId)}&apiUrl=${encodeURIComponent(this.apiUrl)}`;
+  }
+
+  /** Scope defaults to the worker's directory (e.g. /apps/tappd/ on Shopify). */
+  private getServiceWorkerScope(): string {
+    if (this.serviceWorkerScope) return this.serviceWorkerScope;
+    const path = this.serviceWorkerPath.split('?')[0];
+    return path.substring(0, path.lastIndexOf('/') + 1) || '/';
+  }
+
+  /**
+   * Find this SDK's existing service worker registration without registering one.
+   * Never waits on navigator.serviceWorker.ready, which never settles on pages
+   * outside the worker's scope.
+   */
+  private async getExistingServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+    if (this.serviceWorkerRegistration) return this.serviceWorkerRegistration;
     try {
-      const response = await fetch(`${this.apiUrl}/web-push/vapid-public-key`, {
-        method: 'GET',
-        headers: {
-          'X-App-Id': this.appId
+      const scopeUrl = new URL(this.getServiceWorkerScope(), window.location.href).href;
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      const match = registrations.find((r) => r.scope === scopeUrl) || null;
+      if (match) this.serviceWorkerRegistration = match;
+      return match;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Register (or reuse) the service worker and wait until it is active. */
+  private async ensureServiceWorkerRegistration(): Promise<ServiceWorkerRegistration> {
+    const registration = await navigator.serviceWorker.register(this.getServiceWorkerUrl(), {
+      scope: this.getServiceWorkerScope(),
+    });
+    this.serviceWorkerRegistration = registration;
+
+    if (registration.active) return registration;
+
+    const worker = registration.installing || registration.waiting;
+    if (!worker) return registration;
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('Service worker did not activate')), 15000);
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'activated') {
+          window.clearTimeout(timer);
+          resolve();
+        } else if (worker.state === 'redundant') {
+          window.clearTimeout(timer);
+          reject(new Error('Service worker failed to install'));
         }
       });
+    });
+    return registration;
+  }
 
-      if (!response.ok) {
-        throw new Error(`Failed to get VAPID public key: ${response.statusText}`);
-      }
+  /** Who the subscription belongs to: identified customer if known, else anonymousId. */
+  private getPushIdentity(): Record<string, string> {
+    const identity: Record<string, string> = { anonymousId: this.anonymousId };
+    const externalId = this.getExternalId();
+    if (externalId) identity.external_id = externalId;
+    return identity;
+  }
 
-      const data = await response.json();
-      return data.data?.publicKey || data.publicKey;
-    } catch (error) {
-      this.log('Error getting VAPID public key:', error);
-      throw error;
-    }
+  private async sendSubscriptionToServer(subscription: PushSubscription): Promise<void> {
+    const json = subscription.toJSON();
+    await this.post('/web-push/subscribe', {
+      ...this.getPushIdentity(),
+      subscription: {
+        endpoint: subscription.endpoint,
+        keys: {
+          p256dh: json.keys?.p256dh || this.arrayBufferToBase64(subscription.getKey('p256dh')!),
+          auth: json.keys?.auth || this.arrayBufferToBase64(subscription.getKey('auth')!),
+        },
+      },
+      osName: this.detectBrowserName(),
+      metadata: { userAgent: navigator.userAgent },
+    });
+  }
+
+  private detectBrowserName(): string {
+    const ua = navigator.userAgent;
+    if (/Edg\//.test(ua)) return 'Edge';
+    if (/OPR\//.test(ua)) return 'Opera';
+    if (/Firefox\//.test(ua)) return 'Firefox';
+    if (/Chrome\//.test(ua)) return 'Chrome';
+    if (/Safari\//.test(ua)) return 'Safari';
+    return 'Web';
   }
 
   /**
@@ -2437,36 +2622,22 @@ export class TappdSDK {
    */
   async isSubscribed(): Promise<boolean> {
     try {
-      // Check browser support
-      if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      if (!this.isPushSupported()) {
         this.log('Push notifications are not supported in this browser');
         return false;
       }
 
-      // Get service worker registration
-      if (!this.serviceWorkerRegistration) {
-        this.serviceWorkerRegistration = await navigator.serviceWorker.ready;
-      }
+      const registration = await this.getExistingServiceWorkerRegistration();
+      if (!registration) return false;
 
-      // Get existing subscription
-      const subscription = await this.serviceWorkerRegistration.pushManager.getSubscription();
-      
-      if (!subscription) {
-        return false;
-      }
+      const subscription = await registration.pushManager.getSubscription();
+      if (!subscription) return false;
 
-      // Check with server
-      const endpoint = subscription.endpoint;
-      const response = await fetch(`${this.apiUrl}/web-push/subscription-status?endpoint=${encodeURIComponent(endpoint)}`, {
-        method: 'GET',
-        headers: {
-          'X-App-Id': this.appId
-        }
-      });
-
-      if (!response.ok) {
-        return false;
-      }
+      const response = await fetch(
+        `${this.apiUrl}/web-push/subscription-status?endpoint=${encodeURIComponent(subscription.endpoint)}`,
+        { method: 'GET', headers: { 'X-App-Id': this.appId } }
+      );
+      if (!response.ok) return false;
 
       const data = await response.json();
       return data.data?.subscribed === true;
@@ -2477,64 +2648,38 @@ export class TappdSDK {
   }
 
   /**
-   * Subscribe to push notifications
+   * Subscribe to push notifications. Asks for browser permission if not granted yet,
+   * so call it from a user action (click) — Safari and Firefox require one.
    * @param {PushSubscriptionOptions} options - Optional subscription options
    * @returns {Promise<PushSubscription>} Push subscription object
    */
   async subscribeToPush(options?: PushSubscriptionOptions): Promise<PushSubscription> {
     try {
-      // Check browser support
-      if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      if (!this.isPushSupported()) {
         throw new Error('Push notifications are not supported in this browser');
       }
 
-      // Check permission
-      const permission = await Notification.requestPermission();
+      const permission =
+        Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
       if (permission !== 'granted') {
         throw new Error('Notification permission denied');
       }
 
-      // Get or register service worker
-      if (!this.serviceWorkerRegistration) {
-        // Try to register service worker (should be at root: /sw.js)
-        try {
-          this.serviceWorkerRegistration = await navigator.serviceWorker.register('/sw.js');
-        } catch (error) {
-          // If service worker doesn't exist, we'll still try to subscribe
-          // The browser will handle it
-          this.serviceWorkerRegistration = await navigator.serviceWorker.ready;
-        }
+      const registration = await this.ensureServiceWorkerRegistration();
+
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        const vapidPublicKey = await this.getVapidPublicKey();
+        const applicationServerKey = this.urlBase64ToUint8Array(vapidPublicKey);
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: applicationServerKey.buffer as ArrayBuffer,
+          ...options,
+        });
       }
 
-      // Get VAPID public key
-      const vapidPublicKey = await this.getVapidPublicKey();
-
-      // Convert VAPID key to Uint8Array
-      const applicationServerKey = this.urlBase64ToUint8Array(vapidPublicKey);
-
-      // Subscribe to push
-      const subscriptionOptions: PushSubscriptionOptionsInit = {
-        userVisibleOnly: true,
-        applicationServerKey: applicationServerKey.buffer as ArrayBuffer,
-        ...options
-      };
-
-      const subscription = await this.serviceWorkerRegistration.pushManager.subscribe(subscriptionOptions);
-
       this.pushSubscription = subscription;
-
-      // Register subscription with server
-      const subscriptionObj = {
-        endpoint: subscription.endpoint,
-        keys: {
-          p256dh: this.arrayBufferToBase64(subscription.getKey('p256dh')!),
-          auth: this.arrayBufferToBase64(subscription.getKey('auth')!)
-        }
-      };
-
-      await this.post('/web-push/subscribe', {
-        subscription: subscriptionObj
-      });
+      await this.sendSubscriptionToServer(subscription);
 
       this.log('[Tappd SDK] Successfully subscribed to push notifications');
       return subscription;
@@ -2545,33 +2690,60 @@ export class TappdSDK {
   }
 
   /**
+   * Re-send an existing subscription so it is linked to the current identity
+   * (called after identify() and once per page load when permission is granted).
+   */
+  private async syncPushSubscription(): Promise<void> {
+    try {
+      if (!this.isPushSupported() || Notification.permission !== 'granted') return;
+      const config = await this.getWebPushConfig();
+      if (!config.enabled) return;
+
+      const registration = await this.getExistingServiceWorkerRegistration();
+      const subscription = registration ? await registration.pushManager.getSubscription() : null;
+      if (subscription) {
+        this.pushSubscription = subscription;
+        // Once per tab session per identity: avoids a write on every page view.
+        const syncKey = `${subscription.endpoint}|${this.getExternalId() || this.anonymousId}`;
+        let alreadySynced = false;
+        try {
+          alreadySynced = sessionStorage.getItem('_tappd_push_synced') === syncKey;
+        } catch {
+          // sessionStorage not available
+        }
+        if (alreadySynced) return;
+        await this.sendSubscriptionToServer(subscription);
+        try {
+          sessionStorage.setItem('_tappd_push_synced', syncKey);
+        } catch {
+          // sessionStorage not available
+        }
+      } else {
+        // Permission granted earlier but the subscription is gone (cleared site data,
+        // new worker path): subscribe again silently — no prompt is shown.
+        await this.subscribeToPush();
+      }
+    } catch (error) {
+      this.log('Error syncing push subscription:', error);
+    }
+  }
+
+  /**
    * Unsubscribe from push notifications
    * @returns {Promise<void>}
    */
   async unsubscribeFromPush(): Promise<void> {
     try {
-      if (!this.serviceWorkerRegistration) {
-        this.serviceWorkerRegistration = await navigator.serviceWorker.ready;
-      }
+      const registration = await this.getExistingServiceWorkerRegistration();
+      const subscription = registration ? await registration.pushManager.getSubscription() : null;
 
-      const subscription = await this.serviceWorkerRegistration.pushManager.getSubscription();
-      
       if (subscription) {
-        // Unsubscribe from browser
+        const json = subscription.toJSON();
         await subscription.unsubscribe();
-        
-        // Notify server
-        try {
-          const subscriptionObj = {
-            endpoint: subscription.endpoint,
-            keys: {
-              p256dh: this.arrayBufferToBase64(subscription.getKey('p256dh')!),
-              auth: this.arrayBufferToBase64(subscription.getKey('auth')!)
-            }
-          };
 
+        try {
           await this.post('/web-push/unsubscribe', {
-            subscription: subscriptionObj
+            subscription: { endpoint: subscription.endpoint, keys: json.keys },
           });
         } catch (error) {
           this.log('Error notifying server of unsubscribe:', error);
@@ -2584,6 +2756,278 @@ export class TappdSDK {
       this.log('Error unsubscribing from push:', error);
       throw error;
     }
+  }
+
+  /**
+   * On page load: keep an existing subscription linked, or schedule the opt-in prompt
+   * when the dashboard has auto-prompt turned on.
+   */
+  private async initializeWebPush(): Promise<void> {
+    if (!this.isPushSupported()) return;
+
+    const config = await this.getWebPushConfig();
+    if (!config.enabled) {
+      this.log('[Tappd SDK] Web push is not enabled for this app');
+      return;
+    }
+
+    if (Notification.permission === 'granted') {
+      await this.syncPushSubscription();
+      return;
+    }
+
+    if (Notification.permission === 'denied') return;
+    if (!this.autoPromptPush) return;
+
+    const prompt = config.prompt;
+    if (!prompt || !prompt.enabled || !prompt.autoPrompt) {
+      this.log('[Tappd SDK] Web push auto-prompt is off; call showPermissionPrompt() to ask');
+      return;
+    }
+    if (this.isPushPromptSnoozed()) return;
+
+    // Register the worker before asking: if it can't be served on this site, push can't
+    // work, so don't ask for a permission we couldn't use. Registering needs no permission,
+    // and doing it now keeps the click → permission dialog path fast (Safari needs that).
+    try {
+      await this.ensureServiceWorkerRegistration();
+    } catch (error) {
+      console.warn(
+        `[Tappd SDK] Web push prompt skipped: service worker ${this.serviceWorkerPath} could not be registered.`,
+        error
+      );
+      return;
+    }
+
+    const delayMs = Math.max(0, Number(prompt.delaySeconds) || 0) * 1000;
+    window.setTimeout(() => {
+      if (Notification.permission !== 'default') return;
+      const type = prompt.type === 'custom' ? 'slidedown' : prompt.type;
+      this.showPermissionPrompt(type).catch(() => {});
+    }, delayMs);
+  }
+
+  private isPushPromptSnoozed(): boolean {
+    try {
+      const at = Number(localStorage.getItem(TappdSDK.PUSH_PROMPT_DISMISSED_KEY) || 0);
+      return at > 0 && Date.now() - at < TappdSDK.PUSH_PROMPT_SNOOZE_MS;
+    } catch {
+      return false;
+    }
+  }
+
+  private snoozePushPrompt(): void {
+    try {
+      localStorage.setItem(TappdSDK.PUSH_PROMPT_DISMISSED_KEY, String(Date.now()));
+    } catch {
+      // localStorage not available
+    }
+  }
+
+  /**
+   * Show permission prompt (slidedown, bell, or native). Uses the copy and position
+   * configured in the dashboard.
+   * @param {string} type - Prompt type: 'slidedown', 'bell', or 'native'
+   */
+  async showPermissionPrompt(type: 'slidedown' | 'bell' | 'native' = 'slidedown'): Promise<void> {
+    try {
+      if (!this.isPushSupported()) {
+        this.log('Push notifications are not supported in this browser');
+        return;
+      }
+
+      if (Notification.permission === 'denied') {
+        throw new Error('Notification permission has been denied. Please enable it in browser settings.');
+      }
+
+      if (await this.isSubscribed()) {
+        this.log('[Tappd SDK] User is already subscribed to push notifications');
+        return;
+      }
+
+      const config = await this.getWebPushConfig();
+
+      if (type === 'native') {
+        await this.subscribeToPush();
+        return;
+      }
+
+      if (type === 'bell') {
+        this.showBellPrompt(config);
+      } else {
+        this.showSlidedownPrompt(config);
+      }
+    } catch (error) {
+      this.log('Error showing permission prompt:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Hide permission prompt
+   */
+  hidePermissionPrompt(): void {
+    if (this.promptElement) {
+      this.promptElement.remove();
+      this.promptElement = null;
+    }
+  }
+
+  /**
+   * Show slidedown prompt
+   */
+  private showSlidedownPrompt(config: WebPushConfig): void {
+    this.hidePermissionPrompt();
+    const copy = config.prompt?.slidedown || {};
+    const siteName = config.siteName;
+
+    const prompt = document.createElement('div');
+    prompt.id = 'tappd-slidedown-prompt';
+    prompt.setAttribute('role', 'dialog');
+    prompt.setAttribute('aria-live', 'polite');
+    prompt.style.cssText = `
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 32px);
+      max-width: 440px;
+      box-sizing: border-box;
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
+      z-index: 2147483000;
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    `;
+
+    if (config.icon) {
+      const icon = document.createElement('img');
+      icon.src = config.icon;
+      icon.alt = '';
+      icon.style.cssText = 'width: 40px; height: 40px; border-radius: 8px; object-fit: cover; flex-shrink: 0;';
+      prompt.appendChild(icon);
+    }
+
+    const body = document.createElement('div');
+    body.style.cssText = 'flex: 1; min-width: 0;';
+
+    const message = document.createElement('div');
+    message.textContent =
+      copy.actionMessage ||
+      (siteName
+        ? `${siteName} would like to send you notifications about offers and updates.`
+        : "We'd like to send you notifications about offers and updates.");
+    message.style.cssText = 'font-size: 14px; line-height: 1.4; color: #111827;';
+    body.appendChild(message);
+
+    const buttonContainer = document.createElement('div');
+    buttonContainer.style.cssText = 'display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;';
+
+    const cancelButton = document.createElement('button');
+    cancelButton.type = 'button';
+    cancelButton.textContent = copy.cancelButton || 'Not now';
+    cancelButton.style.cssText = `
+      padding: 8px 14px;
+      background: transparent;
+      color: #374151;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 14px;
+    `;
+    cancelButton.onclick = () => {
+      this.snoozePushPrompt();
+      this.hidePermissionPrompt();
+    };
+
+    const allowButton = document.createElement('button');
+    allowButton.type = 'button';
+    allowButton.textContent = copy.acceptButton || 'Allow';
+    allowButton.style.cssText = `
+      padding: 8px 16px;
+      background: #111827;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+    `;
+    allowButton.onclick = async () => {
+      this.hidePermissionPrompt();
+      try {
+        await this.subscribeToPush();
+      } catch (error) {
+        if (Notification.permission === 'default') this.snoozePushPrompt();
+        this.log('Error subscribing:', error);
+      }
+    };
+
+    buttonContainer.appendChild(cancelButton);
+    buttonContainer.appendChild(allowButton);
+    body.appendChild(buttonContainer);
+    prompt.appendChild(body);
+    document.body.appendChild(prompt);
+    this.promptElement = prompt;
+  }
+
+  /**
+   * Show bell prompt (persistent widget)
+   */
+  private showBellPrompt(config: WebPushConfig): void {
+    this.hidePermissionPrompt();
+    const bellConfig = config.prompt?.bell || {};
+    const side = bellConfig.position === 'bottom-left' ? 'left' : 'right';
+    const color = bellConfig.colors?.bell || '#111827';
+
+    const bell = document.createElement('button');
+    bell.type = 'button';
+    bell.id = 'tappd-bell-prompt';
+    bell.title = bellConfig.text || 'Subscribe to notifications';
+    bell.setAttribute('aria-label', bell.title);
+    bell.style.cssText = `
+      position: fixed;
+      bottom: 20px;
+      ${side}: 20px;
+      width: 56px;
+      height: 56px;
+      padding: 0;
+      background: ${color};
+      color: #fff;
+      border: none;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+      z-index: 2147483000;
+      transition: transform 0.2s;
+    `;
+    bell.innerHTML =
+      '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+    bell.onmouseenter = () => {
+      bell.style.transform = 'scale(1.08)';
+    };
+    bell.onmouseleave = () => {
+      bell.style.transform = 'scale(1)';
+    };
+    bell.onclick = async () => {
+      this.hidePermissionPrompt();
+      try {
+        await this.subscribeToPush();
+      } catch (error) {
+        this.log('Error subscribing:', error);
+      }
+    };
+
+    document.body.appendChild(bell);
+    this.promptElement = bell;
   }
 
   /**
@@ -2614,179 +3058,6 @@ export class TappdSDK {
       window.open(url, target, 'noopener,noreferrer');
     }
     return url;
-  }
-
-  /**
-   * Show permission prompt (slidedown, bell, or native)
-   * @param {string} type - Prompt type: 'slidedown', 'bell', or 'native'
-   * @returns {Promise<void>}
-   */
-  async showPermissionPrompt(type: 'slidedown' | 'bell' | 'native' = 'slidedown'): Promise<void> {
-    try {
-      // Check if already subscribed
-      const isSubscribed = await this.isSubscribed();
-      if (isSubscribed) {
-        this.log('[Tappd SDK] User is already subscribed to push notifications');
-        return;
-      }
-
-      // Check permission status
-      if (Notification.permission === 'denied') {
-        throw new Error('Notification permission has been denied. Please enable it in browser settings.');
-      }
-
-      if (type === 'native') {
-        // Show native browser prompt
-        await this.subscribeToPush();
-        return;
-      }
-
-      // Get app config to get prompt settings
-      // For now, we'll use default settings
-      // In a full implementation, you'd fetch app config from server
-
-      if (type === 'slidedown') {
-        this.showSlidedownPrompt();
-      } else if (type === 'bell') {
-        this.showBellPrompt();
-      }
-    } catch (error) {
-      this.log('Error showing permission prompt:', error);
-      throw error;
-    }
-  }
-
-  /**
-   * Hide permission prompt
-   */
-  hidePermissionPrompt(): void {
-    if (this.promptElement) {
-      this.promptElement.remove();
-      this.promptElement = null;
-    }
-  }
-
-  /**
-   * Show slidedown prompt
-   */
-  private showSlidedownPrompt(): void {
-    // Remove existing prompt if any
-    this.hidePermissionPrompt();
-
-    const prompt = document.createElement('div');
-    prompt.id = 'tappd-slidedown-prompt';
-    prompt.style.cssText = `
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      background: #fff;
-      border-bottom: 1px solid #e5e7eb;
-      padding: 16px;
-      box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-      z-index: 10000;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-    `;
-
-    const message = document.createElement('div');
-    message.textContent = 'Stay updated with push notifications';
-    message.style.cssText = 'flex: 1; font-size: 14px; color: #374151;';
-
-    const buttonContainer = document.createElement('div');
-    buttonContainer.style.cssText = 'display: flex; gap: 8px;';
-
-    const allowButton = document.createElement('button');
-    allowButton.textContent = 'Allow';
-    allowButton.style.cssText = `
-      padding: 8px 16px;
-      background: #3b82f6;
-      color: white;
-      border: none;
-      border-radius: 4px;
-      cursor: pointer;
-      font-size: 14px;
-    `;
-    allowButton.onclick = async () => {
-      this.hidePermissionPrompt();
-      try {
-        await this.subscribeToPush();
-      } catch (error) {
-        this.log('Error subscribing:', error);
-      }
-    };
-
-    const cancelButton = document.createElement('button');
-    cancelButton.textContent = 'Not now';
-    cancelButton.style.cssText = `
-      padding: 8px 16px;
-      background: #f3f4f6;
-      color: #374151;
-      border: none;
-      border-radius: 4px;
-      cursor: pointer;
-      font-size: 14px;
-    `;
-    cancelButton.onclick = () => {
-      this.hidePermissionPrompt();
-    };
-
-    buttonContainer.appendChild(allowButton);
-    buttonContainer.appendChild(cancelButton);
-    prompt.appendChild(message);
-    prompt.appendChild(buttonContainer);
-    document.body.appendChild(prompt);
-    this.promptElement = prompt;
-  }
-
-  /**
-   * Show bell prompt (persistent widget)
-   */
-  private showBellPrompt(): void {
-    // Remove existing prompt if any
-    this.hidePermissionPrompt();
-
-    const bell = document.createElement('div');
-    bell.id = 'tappd-bell-prompt';
-    bell.style.cssText = `
-      position: fixed;
-      bottom: 20px;
-      right: 20px;
-      width: 56px;
-      height: 56px;
-      background: #3b82f6;
-      border-radius: 50%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-      z-index: 10000;
-      transition: transform 0.2s;
-    `;
-    bell.onmouseenter = () => {
-      bell.style.transform = 'scale(1.1)';
-    };
-    bell.onmouseleave = () => {
-      bell.style.transform = 'scale(1)';
-    };
-    bell.onclick = async () => {
-      this.hidePermissionPrompt();
-      try {
-        await this.subscribeToPush();
-      } catch (error) {
-        this.log('Error subscribing:', error);
-      }
-    };
-
-    const bellIcon = document.createElement('div');
-    bellIcon.textContent = '🔔';
-    bellIcon.style.cssText = 'font-size: 24px;';
-    bell.appendChild(bellIcon);
-    document.body.appendChild(bell);
-    this.promptElement = bell;
   }
 
   /**

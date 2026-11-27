@@ -21,6 +21,44 @@ export interface TappdConfig {
     messageFetchDedupeMs?: number;
     /** Show signup forms (popups) set up in the dashboard (default: true). */
     enableSignupForms?: boolean;
+    /**
+     * Same-origin URL of the push service worker (default '/sw.js'). On Shopify the
+     * Tappd embed passes '/apps/tappd/sw.js' (served through the app proxy).
+     */
+    serviceWorkerPath?: string;
+    /** Service worker scope (default: the worker's directory). */
+    serviceWorkerScope?: string;
+    /**
+     * Show the push opt-in prompt automatically when auto-prompt is on in the dashboard
+     * (default: true). Set false to only prompt via showPermissionPrompt().
+     */
+    autoPromptPush?: boolean;
+}
+/** Web push settings returned by GET /web-push/config */
+export interface WebPushConfig {
+    enabled: boolean;
+    publicKey?: string;
+    siteName?: string | null;
+    icon?: string | null;
+    prompt?: {
+        enabled: boolean;
+        autoPrompt: boolean;
+        type: 'slidedown' | 'bell' | 'native' | 'custom';
+        delaySeconds: number;
+        slidedown?: {
+            actionMessage?: string | null;
+            acceptButton?: string | null;
+            cancelButton?: string | null;
+        };
+        bell?: {
+            position?: 'bottom-right' | 'bottom-left';
+            text?: string | null;
+            colors?: {
+                bell?: string;
+                pulse?: string;
+            };
+        };
+    };
 }
 export interface CustomerAttributes {
     external_id: string;
@@ -83,6 +121,10 @@ export declare class TappdSDK {
     private pushSubscription;
     private serviceWorkerRegistration;
     private promptElement;
+    private serviceWorkerPath;
+    private serviceWorkerScope?;
+    private autoPromptPush;
+    private webPushConfigPromise;
     private renderedBanners;
     private signupForms;
     constructor(config: TappdConfig);
@@ -392,40 +434,77 @@ export declare class TappdSDK {
     private injectStyles;
     /**
      * Web Push Methods
+     *
+     * Flow: initializeWebPush() fetches /web-push/config on load. If push is on and the
+     * dashboard's auto-prompt is enabled, the configured prompt (slidedown, bell or native)
+     * is shown after the configured delay to visitors who have not decided yet. Accepting
+     * asks the browser for permission, registers the service worker, subscribes, and sends
+     * the subscription to /web-push/subscribe with the visitor's identity (or anonymousId).
      */
+    private static readonly PUSH_PROMPT_DISMISSED_KEY;
+    private static readonly PUSH_PROMPT_SNOOZE_MS;
+    private isPushSupported;
+    /**
+     * Fetch the app's web push settings (cached for the page's lifetime).
+     */
+    getWebPushConfig(): Promise<WebPushConfig>;
     /**
      * Get VAPID public key from server
      * @returns {Promise<string>} VAPID public key
      */
     getVapidPublicKey(): Promise<string>;
     /**
+     * Service worker URL with app ID and API URL in the query string, which the worker
+     * reads to report notification clicks.
+     */
+    private getServiceWorkerUrl;
+    /** Scope defaults to the worker's directory (e.g. /apps/tappd/ on Shopify). */
+    private getServiceWorkerScope;
+    /**
+     * Find this SDK's existing service worker registration without registering one.
+     * Never waits on navigator.serviceWorker.ready, which never settles on pages
+     * outside the worker's scope.
+     */
+    private getExistingServiceWorkerRegistration;
+    /** Register (or reuse) the service worker and wait until it is active. */
+    private ensureServiceWorkerRegistration;
+    /** Who the subscription belongs to: identified customer if known, else anonymousId. */
+    private getPushIdentity;
+    private sendSubscriptionToServer;
+    private detectBrowserName;
+    /**
      * Check if user is subscribed to push notifications
      * @returns {Promise<boolean>} True if subscribed
      */
     isSubscribed(): Promise<boolean>;
     /**
-     * Subscribe to push notifications
+     * Subscribe to push notifications. Asks for browser permission if not granted yet,
+     * so call it from a user action (click) — Safari and Firefox require one.
      * @param {PushSubscriptionOptions} options - Optional subscription options
      * @returns {Promise<PushSubscription>} Push subscription object
      */
     subscribeToPush(options?: PushSubscriptionOptions): Promise<PushSubscription>;
+    /**
+     * Re-send an existing subscription so it is linked to the current identity
+     * (called after identify() and once per page load when permission is granted).
+     */
+    private syncPushSubscription;
     /**
      * Unsubscribe from push notifications
      * @returns {Promise<void>}
      */
     unsubscribeFromPush(): Promise<void>;
     /**
-     * Open the workspace preference center for the identified customer.
-     * Requests a signed URL from the SDK API and opens it in a new tab / same window.
+     * On page load: keep an existing subscription linked, or schedule the opt-in prompt
+     * when the dashboard has auto-prompt turned on.
      */
-    openPreferenceCenter(options?: {
-        preferenceCenterId?: string;
-        target?: '_blank' | '_self';
-    }): Promise<string>;
+    private initializeWebPush;
+    private isPushPromptSnoozed;
+    private snoozePushPrompt;
     /**
-     * Show permission prompt (slidedown, bell, or native)
+     * Show permission prompt (slidedown, bell, or native). Uses the copy and position
+     * configured in the dashboard.
      * @param {string} type - Prompt type: 'slidedown', 'bell', or 'native'
-     * @returns {Promise<void>}
      */
     showPermissionPrompt(type?: 'slidedown' | 'bell' | 'native'): Promise<void>;
     /**
@@ -440,6 +519,14 @@ export declare class TappdSDK {
      * Show bell prompt (persistent widget)
      */
     private showBellPrompt;
+    /**
+     * Open the workspace preference center for the identified customer.
+     * Requests a signed URL from the SDK API and opens it in a new tab / same window.
+     */
+    openPreferenceCenter(options?: {
+        preferenceCenterId?: string;
+        target?: '_blank' | '_self';
+    }): Promise<string>;
     /**
      * Convert URL-safe base64 to Uint8Array
      */
