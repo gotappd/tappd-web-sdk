@@ -473,6 +473,11 @@ export declare class TappdSDK {
     private getExistingServiceWorkerRegistration;
     /** Register (or reuse) the service worker and wait until it is active. */
     private ensureServiceWorkerRegistration;
+    /**
+     * True when the subscription was created with a different VAPID public key than the
+     * app has now (keys regenerated). Pushes to it would be rejected by the push service.
+     */
+    private subscriptionKeyMismatch;
     /** Who the subscription belongs to: identified customer if known, else anonymousId. */
     private getPushIdentity;
     private sendSubscriptionToServer;

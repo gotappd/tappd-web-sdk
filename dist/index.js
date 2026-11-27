@@ -2326,6 +2326,29 @@ export class TappdSDK {
             return registration;
         });
     }
+    /**
+     * True when the subscription was created with a different VAPID public key than the
+     * app has now (keys regenerated). Pushes to it would be rejected by the push service.
+     */
+    subscriptionKeyMismatch(subscription, publicKey) {
+        var _a;
+        try {
+            const current = (_a = subscription.options) === null || _a === void 0 ? void 0 : _a.applicationServerKey;
+            if (!current || !publicKey)
+                return false;
+            const a = new Uint8Array(current);
+            const b = this.urlBase64ToUint8Array(publicKey);
+            if (a.length !== b.length)
+                return true;
+            for (let i = 0; i < a.length; i++)
+                if (a[i] !== b[i])
+                    return true;
+            return false;
+        }
+        catch (_b) {
+            return false;
+        }
+    }
     /** Who the subscription belongs to: identified customer if known, else anonymousId. */
     getPushIdentity() {
         const identity = { anonymousId: this.anonymousId };
@@ -2414,9 +2437,17 @@ export class TappdSDK {
                     throw new Error('Notification permission denied');
                 }
                 const registration = yield this.ensureServiceWorkerRegistration();
+                const vapidPublicKey = yield this.getVapidPublicKey();
                 let subscription = yield registration.pushManager.getSubscription();
+                if (subscription && this.subscriptionKeyMismatch(subscription, vapidPublicKey)) {
+                    // The app's keys changed: the browser won't subscribe with a new key while the
+                    // old subscription exists, and the old one can no longer receive pushes.
+                    const oldEndpoint = subscription.endpoint;
+                    yield subscription.unsubscribe().catch(() => false);
+                    yield this.reportPushEndpointRemoved(oldEndpoint);
+                    subscription = null;
+                }
                 if (!subscription) {
-                    const vapidPublicKey = yield this.getVapidPublicKey();
                     const applicationServerKey = this.urlBase64ToUint8Array(vapidPublicKey);
                     subscription = yield registration.pushManager.subscribe(Object.assign({ userVisibleOnly: true, applicationServerKey: applicationServerKey.buffer }, options));
                 }
@@ -2445,6 +2476,11 @@ export class TappdSDK {
                     return;
                 const registration = yield this.getExistingServiceWorkerRegistration();
                 const subscription = registration ? yield registration.pushManager.getSubscription() : null;
+                if (subscription && this.subscriptionKeyMismatch(subscription, config.publicKey)) {
+                    // Keys were regenerated in the dashboard: replace the subscription silently.
+                    yield this.subscribeToPush();
+                    return;
+                }
                 if (subscription) {
                     this.pushSubscription = subscription;
                     // Once per tab session per identity: avoids a write on every page view.

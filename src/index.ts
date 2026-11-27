@@ -2612,6 +2612,24 @@ export class TappdSDK {
     return registration;
   }
 
+  /**
+   * True when the subscription was created with a different VAPID public key than the
+   * app has now (keys regenerated). Pushes to it would be rejected by the push service.
+   */
+  private subscriptionKeyMismatch(subscription: PushSubscription, publicKey?: string): boolean {
+    try {
+      const current = subscription.options?.applicationServerKey;
+      if (!current || !publicKey) return false;
+      const a = new Uint8Array(current);
+      const b = this.urlBase64ToUint8Array(publicKey);
+      if (a.length !== b.length) return true;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   /** Who the subscription belongs to: identified customer if known, else anonymousId. */
   private getPushIdentity(): Record<string, string> {
     const identity: Record<string, string> = { anonymousId: this.anonymousId };
@@ -2704,9 +2722,17 @@ export class TappdSDK {
 
       const registration = await this.ensureServiceWorkerRegistration();
 
+      const vapidPublicKey = await this.getVapidPublicKey();
       let subscription = await registration.pushManager.getSubscription();
+      if (subscription && this.subscriptionKeyMismatch(subscription, vapidPublicKey)) {
+        // The app's keys changed: the browser won't subscribe with a new key while the
+        // old subscription exists, and the old one can no longer receive pushes.
+        const oldEndpoint = subscription.endpoint;
+        await subscription.unsubscribe().catch(() => false);
+        await this.reportPushEndpointRemoved(oldEndpoint);
+        subscription = null;
+      }
       if (!subscription) {
-        const vapidPublicKey = await this.getVapidPublicKey();
         const applicationServerKey = this.urlBase64ToUint8Array(vapidPublicKey);
         subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
@@ -2738,6 +2764,11 @@ export class TappdSDK {
 
       const registration = await this.getExistingServiceWorkerRegistration();
       const subscription = registration ? await registration.pushManager.getSubscription() : null;
+      if (subscription && this.subscriptionKeyMismatch(subscription, config.publicKey)) {
+        // Keys were regenerated in the dashboard: replace the subscription silently.
+        await this.subscribeToPush();
+        return;
+      }
       if (subscription) {
         this.pushSubscription = subscription;
         // Once per tab session per identity: avoids a write on every page view.
