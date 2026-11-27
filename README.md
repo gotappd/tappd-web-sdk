@@ -167,6 +167,49 @@ await tappd.track('user.signup', {
 | `sessionTimeout` | number | `30` | Session timeout in minutes |
 | `enableAutoCapture` | boolean | `false` | Auto-capture clicks/forms |
 | `debug` | boolean | `false` | Enable debug logging |
+| `requireConsent` | boolean | `false` | Wait for `setConsent(true)` before tracking (see [Consent](#consent-gdpr--ccpa)) |
+
+## Consent (GDPR / CCPA)
+
+### Opt-in (EU / UK visitors)
+
+Set `requireConsent: true` and call `setConsent()` from your cookie banner. Until consent is
+given the SDK writes nothing to the browser, makes no network requests and shows no messages,
+prompts or forms. `identify()` and `track()` calls made while waiting are held in memory (up to
+50) and sent when consent is given, or dropped if it is refused.
+
+```javascript
+const tappd = new TappdSDK.TappdSDK({ appId: 'YOUR_APP_ID', requireConsent: true });
+
+// From your consent banner
+onAccept(() => tappd.setConsent(true));
+onReject(() => tappd.setConsent(false));
+```
+
+The choice is saved in `localStorage` (`_tappd_consent`), so returning visitors aren't asked again.
+
+### Opt-out (e.g. California "Do not track me")
+
+Without `requireConsent` the SDK tracks right away, but `setConsent(false)` still stops it.
+
+### Withdrawing consent
+
+`setConsent(false)` stops tracking and deletes Tappd's identifiers and caches from the browser.
+It does not remove a push subscription (the browser's notification permission is a separate
+choice). Call `unsubscribeFromPush()` too if the visitor withdrew consent for push. To delete
+data already collected, use the privacy request tools in the dashboard.
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `setConsent(granted)` | `void` | Record the visitor's choice; starts or stops tracking |
+| `getConsent()` | `'granted' \| 'denied' \| 'pending'` | The stored choice |
+| `hasConsent()` | `boolean` | Whether the SDK may track right now |
+
+### Shopify
+
+The Tappd theme embed follows the store's Shopify cookie banner (Customer Privacy API)
+automatically: Tappd tracks when both analytics and marketing are allowed. Visitors in regions
+where Shopify needs no banner are tracked as usual.
 
 ## API Reference
 

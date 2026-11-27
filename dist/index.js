@@ -59,6 +59,13 @@ export class TappdSDK {
         this.webPushConfigPromise = null;
         this.renderedBanners = new Map();
         this.signupForms = null;
+        this.consentState = 'pending';
+        /** True while the SDK may track (consent allows it and start() has run). */
+        this.running = false;
+        /** Listeners/timers are installed once; a later re-grant only resumes. */
+        this.listenersInstalled = false;
+        /** identify/track calls made while consent is pending; replayed on grant. */
+        this.pendingCalls = [];
         /**
          * Banner API
          */
@@ -108,37 +115,19 @@ export class TappdSDK {
             config.serviceWorkerPath || (isShopifyStorefront ? '/apps/tappd/sw.js' : '/sw.js');
         this.serviceWorkerScope = config.serviceWorkerScope;
         this.autoPromptPush = config.autoPromptPush !== false;
+        this.enableSignupForms = config.enableSignupForms !== false;
+        this.requireConsent = config.requireConsent === true;
+        this.consentState = this.readStoredConsent();
+        // Assigned in start(); empty until the visitor may be tracked
+        this.anonymousId = '';
         if (!this.appId) {
             throw new Error('App ID is required');
         }
-        // Initialize anonymous ID (persists across sessions)
-        this.anonymousId = this.getOrCreateAnonymousId();
-        // Start new session
-        this.startNewSession();
-        if (this.autoTrack) {
-            this.setupAutoTracking();
+        if (this.consentAllowsTracking()) {
+            this.start();
         }
-        if (this.enableAutoCapture) {
-            this.setupAutoCapture();
-        }
-        // Initialize in-app messages if enabled
-        if (this.enableInAppMessages) {
-            this.initializeInAppMessages();
-        }
-        if (config.enableSignupForms !== false && typeof window !== 'undefined') {
-            this.initializeSignupForms();
-        }
-        // Attribution: flush offline queue when back online / on init
-        this.setupAttributionSync();
-        // Web push: keep an existing subscription linked, or schedule the opt-in prompt
-        if (typeof window !== 'undefined') {
-            const startPush = () => {
-                this.initializeWebPush().catch((err) => this.log('[Tappd SDK] Web push init error:', err));
-            };
-            if (document.readyState === 'complete')
-                startPush();
-            else
-                window.addEventListener('load', startPush, { once: true });
+        else {
+            this.log('[Tappd SDK] Waiting for consent (' + this.consentState + ') — nothing is tracked');
         }
         this.log('[Tappd SDK] Initialized with App ID:', this.appId.substring(0, 15) + '...');
         // Expose closeIAM, nextPage, previousPage globally for href support
@@ -160,6 +149,167 @@ export class TappdSDK {
                     }
                 },
             };
+        }
+    }
+    /**
+     * Begin tracking: create IDs, start the session and install listeners. Runs at
+     * construction when consent allows it, otherwise on setConsent(true).
+     */
+    start() {
+        if (this.running)
+            return;
+        this.running = true;
+        // Initialize anonymous ID (persists across sessions)
+        this.anonymousId = this.getOrCreateAnonymousId();
+        this.startNewSession();
+        if (this.listenersInstalled) {
+            // Consent was revoked and granted again: listeners are still installed, so resume.
+            if (this.autoTrack)
+                this.trackPageView();
+            if (this.enableInAppMessages && this.autoDisplayMessages) {
+                this.isUserActive = true;
+                this.lastActivityTime = Date.now();
+                this.displayPendingMessages(true).catch(() => { });
+                this.startMessagePolling();
+            }
+            return;
+        }
+        this.listenersInstalled = true;
+        if (this.autoTrack) {
+            this.setupAutoTracking();
+        }
+        if (this.enableAutoCapture) {
+            this.setupAutoCapture();
+        }
+        // Initialize in-app messages if enabled
+        if (this.enableInAppMessages) {
+            this.initializeInAppMessages();
+        }
+        if (this.enableSignupForms && typeof window !== 'undefined') {
+            this.initializeSignupForms();
+        }
+        // Attribution: flush offline queue when back online / on init
+        this.setupAttributionSync();
+        // Web push: keep an existing subscription linked, or schedule the opt-in prompt
+        if (typeof window !== 'undefined') {
+            const startPush = () => {
+                if (!this.running)
+                    return;
+                this.initializeWebPush().catch((err) => this.log('[Tappd SDK] Web push init error:', err));
+            };
+            if (document.readyState === 'complete')
+                startPush();
+            else
+                window.addEventListener('load', startPush, { once: true });
+        }
+    }
+    readStoredConsent() {
+        try {
+            const v = localStorage.getItem(TappdSDK.CONSENT_KEY);
+            return v === 'granted' || v === 'denied' ? v : 'pending';
+        }
+        catch (_a) {
+            return 'pending';
+        }
+    }
+    /** A stored refusal always wins; otherwise opt-in mode needs an explicit grant. */
+    consentAllowsTracking() {
+        if (this.consentState === 'denied')
+            return false;
+        return !this.requireConsent || this.consentState === 'granted';
+    }
+    /**
+     * While the SDK isn't running: hold the call for replay if consent is still pending,
+     * drop it if consent was refused. Returns true when the caller should stop.
+     */
+    deferUntilConsent(call) {
+        if (this.running)
+            return false;
+        if (this.consentState === 'pending' && this.pendingCalls.length < TappdSDK.MAX_PENDING_CALLS) {
+            this.pendingCalls.push(call);
+        }
+        return true;
+    }
+    /**
+     * Record the visitor's tracking consent (persisted in localStorage).
+     * - true: start tracking now and send identify/track calls held while waiting.
+     * - false: stop tracking, drop held calls and delete Tappd identifiers and caches
+     *   from this browser. An existing push subscription is left alone; call
+     *   unsubscribeFromPush() as well if the visitor withdrew consent for push.
+     */
+    setConsent(granted) {
+        this.consentState = granted ? 'granted' : 'denied';
+        try {
+            localStorage.setItem(TappdSDK.CONSENT_KEY, this.consentState);
+        }
+        catch (_a) {
+            /* storage unavailable: the choice lasts for this page only */
+        }
+        if (granted) {
+            this.start();
+            const calls = this.pendingCalls;
+            this.pendingCalls = [];
+            calls.forEach((call) => {
+                try {
+                    call();
+                }
+                catch (err) {
+                    this.log('[Tappd SDK] Replayed call failed:', err);
+                }
+            });
+            this.log('[Tappd SDK] Consent granted');
+            return;
+        }
+        this.pendingCalls = [];
+        this.stopTracking();
+        this.log('[Tappd SDK] Consent denied — tracking stopped and local data cleared');
+    }
+    /** Current consent choice ('pending' when none was made). */
+    getConsent() {
+        return this.consentState;
+    }
+    /** True when the SDK is allowed to track this visitor right now. */
+    hasConsent() {
+        return this.consentAllowsTracking();
+    }
+    stopTracking() {
+        this.running = false;
+        this.stopMessagePolling();
+        this.hidePermissionPrompt();
+        this.session = null;
+        this.pageTracker = null;
+        this.currentUserId = null;
+        this.anonymousId = '';
+        this.messageCache.clear();
+        this.recentEvents.clear();
+        this.eventTriggeredMessages.clear();
+        this.clearStoredData();
+    }
+    /** Remove every Tappd key except the consent choice and push bookkeeping. */
+    clearStoredData() {
+        const keep = new Set([
+            TappdSDK.CONSENT_KEY,
+            TappdSDK.PUSH_ENDPOINT_KEY,
+            TappdSDK.PUSH_OPTED_OUT_KEY,
+            TappdSDK.PUSH_PROMPT_DISMISSED_KEY,
+        ]);
+        const clear = (store) => {
+            if (!store)
+                return;
+            const keys = [];
+            for (let i = 0; i < store.length; i++) {
+                const key = store.key(i);
+                if (key && key.startsWith('_tappd_') && !keep.has(key))
+                    keys.push(key);
+            }
+            keys.forEach((key) => store.removeItem(key));
+        };
+        try {
+            clear(typeof localStorage !== 'undefined' ? localStorage : undefined);
+            clear(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined);
+        }
+        catch (_a) {
+            /* storage unavailable */
         }
     }
     /**
@@ -281,7 +431,7 @@ export class TappdSDK {
     handleUnload() {
         var _a, _b;
         // Send final page view data using sendBeacon (reliable even on close)
-        if (this.pageTracker) {
+        if (this.running && this.pageTracker) {
             const duration = Math.floor((Date.now() - this.pageTracker.startTime) / 1000);
             const eventData = {
                 appId: this.appId,
@@ -504,6 +654,8 @@ export class TappdSDK {
     identify(attributes) {
         return __awaiter(this, void 0, void 0, function* () {
             var _a, _b;
+            if (this.deferUntilConsent(() => { this.identify(attributes).catch(() => { }); }))
+                return;
             try {
                 if (!(attributes === null || attributes === void 0 ? void 0 : attributes.external_id)) {
                     throw new Error('external_id is required in attributes');
@@ -618,6 +770,8 @@ export class TappdSDK {
     track(eventName, properties) {
         return __awaiter(this, void 0, void 0, function* () {
             var _a, _b, _c, _d;
+            if (this.deferUntilConsent(() => { this.track(eventName, properties).catch(() => { }); }))
+                return;
             (_a = this.signupForms) === null || _a === void 0 ? void 0 : _a.onEvent(eventName);
             try {
                 // Check if session expired
@@ -694,6 +848,8 @@ export class TappdSDK {
     trackPushInteraction(type, properties) {
         return __awaiter(this, void 0, void 0, function* () {
             var _a;
+            if (this.deferUntilConsent(() => { this.trackPushInteraction(type, properties).catch(() => { }); }))
+                return;
             const deliveryLogId = (properties === null || properties === void 0 ? void 0 : properties.deliveryLogId) ? String(properties.deliveryLogId) : undefined;
             const messageId = (properties === null || properties === void 0 ? void 0 : properties.messageId)
                 ? String(properties.messageId)
@@ -743,6 +899,22 @@ export class TappdSDK {
      */
     recordCardClick(params) {
         var _a;
+        if (!this.running) {
+            // No consent: describe the touch but store and send nothing
+            return {
+                clientTouchId: '',
+                channel: 'card',
+                touchType: 'click',
+                timestamp: new Date().toISOString(),
+                messageId: params.messageId,
+                deliveryLogId: params.deliveryLogId,
+                journeyId: params.journeyId,
+                enrollmentId: params.enrollmentId,
+                stepId: params.stepId,
+                source: 'card',
+                isTest: params.isTest,
+            };
+        }
         const touch = recordLocalTouch({
             channel: 'card',
             touchType: 'click',
@@ -783,6 +955,9 @@ export class TappdSDK {
     trackPageView(url, properties) {
         return __awaiter(this, void 0, void 0, function* () {
             var _a, _b, _c;
+            // Not held for replay: start() records the current page when consent arrives
+            if (!this.running)
+                return;
             (_a = this.signupForms) === null || _a === void 0 ? void 0 : _a.onPageView();
             try {
                 // End previous page tracking if exists
@@ -856,6 +1031,11 @@ export class TappdSDK {
      * Reset SDK (clear user data)
      */
     reset() {
+        if (!this.running) {
+            // Nothing is being tracked; just forget anything held for replay
+            this.pendingCalls = [];
+            return;
+        }
         this.currentUserId = null;
         this.anonymousId = this.getOrCreateAnonymousId();
         this.pageTracker = null;
@@ -941,6 +1121,9 @@ export class TappdSDK {
      */
     post(endpoint, data) {
         return __awaiter(this, void 0, void 0, function* () {
+            // Backstop for timers/listeners that fire after consent was withdrawn
+            if (!this.running)
+                return null;
             try {
                 // Add appId to the payload
                 const payload = Object.assign(Object.assign({}, data), { appId: this.appId });
@@ -1011,8 +1194,8 @@ export class TappdSDK {
         if (this.messagePollingTimer) {
             clearInterval(this.messagePollingTimer);
         }
-        // Only poll if user is active
-        if (!this.isUserActive) {
+        // Only poll if user is active (and may be tracked)
+        if (!this.isUserActive || !this.running) {
             this.log('[Tappd SDK] Polling stopped - user inactive');
             return;
         }
@@ -1210,6 +1393,8 @@ export class TappdSDK {
     getInAppMessages() {
         return __awaiter(this, arguments, void 0, function* (forceRefresh = false) {
             var _a;
+            if (!this.running)
+                return [];
             // Filter expired messages from cache
             const now = new Date();
             const validCachedMessages = Array.from(this.messageCache.values()).filter((msg) => {
@@ -1520,7 +1705,7 @@ export class TappdSDK {
      */
     displayPendingMessages() {
         return __awaiter(this, arguments, void 0, function* (forceRefresh = false) {
-            if (!this.enableInAppMessages) {
+            if (!this.enableInAppMessages || !this.running) {
                 return;
             }
             try {
@@ -2416,6 +2601,8 @@ export class TappdSDK {
     isSubscribed() {
         return __awaiter(this, void 0, void 0, function* () {
             var _a;
+            if (!this.running)
+                return false;
             try {
                 if (!this.isPushSupported()) {
                     this.log('Push notifications are not supported in this browser');
@@ -2447,6 +2634,9 @@ export class TappdSDK {
      */
     subscribeToPush(options) {
         return __awaiter(this, void 0, void 0, function* () {
+            if (!this.running) {
+                throw new Error('Tracking consent has not been given (call setConsent(true) first)');
+            }
             try {
                 if (!this.isPushSupported()) {
                     throw new Error('Push notifications are not supported in this browser');
@@ -2663,6 +2853,10 @@ export class TappdSDK {
      */
     showPermissionPrompt() {
         return __awaiter(this, arguments, void 0, function* (type = 'slidedown') {
+            if (!this.running) {
+                this.log('[Tappd SDK] Push prompt skipped — no tracking consent');
+                return;
+            }
             try {
                 if (!this.isPushSupported()) {
                     this.log('Push notifications are not supported in this browser');
@@ -2975,6 +3169,8 @@ export class TappdSDK {
     getBanners(selector_1) {
         return __awaiter(this, arguments, void 0, function* (selector, options = {}) {
             const autoRender = options.autoRender !== false; // Default to true
+            if (!this.running)
+                return [];
             try {
                 // Fetch banners from API
                 const banners = yield this.fetchBannersFromAPI(selector);
@@ -3452,6 +3648,8 @@ export class TappdSDK {
         });
     }
 }
+TappdSDK.CONSENT_KEY = '_tappd_consent';
+TappdSDK.MAX_PENDING_CALLS = 50;
 /**
  * Web Push Methods
  *

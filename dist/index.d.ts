@@ -33,7 +33,17 @@ export interface TappdConfig {
      * (default: true). Set false to only prompt via showPermissionPrompt().
      */
     autoPromptPush?: boolean;
+    /**
+     * Wait for the visitor's consent before tracking (default: false). When true the SDK
+     * stores nothing, makes no network calls and shows nothing until setConsent(true).
+     * identify()/track() calls made while waiting are held in memory and sent once consent
+     * is given (dropped if it is refused). Use this for GDPR / ePrivacy opt-in regions.
+     * Without it, setConsent(false) still works as an opt-out.
+     */
+    requireConsent?: boolean;
 }
+/** Tracking consent: 'pending' until setConsent() is called (or a choice was stored earlier). */
+export type ConsentState = 'granted' | 'denied' | 'pending';
 /** Web push settings returned by GET /web-push/config */
 export interface WebPushConfig {
     enabled: boolean;
@@ -127,7 +137,46 @@ export declare class TappdSDK {
     private webPushConfigPromise;
     private renderedBanners;
     private signupForms;
+    private enableSignupForms;
+    private requireConsent;
+    private consentState;
+    /** True while the SDK may track (consent allows it and start() has run). */
+    private running;
+    /** Listeners/timers are installed once; a later re-grant only resumes. */
+    private listenersInstalled;
+    /** identify/track calls made while consent is pending; replayed on grant. */
+    private pendingCalls;
+    private static readonly CONSENT_KEY;
+    private static readonly MAX_PENDING_CALLS;
     constructor(config: TappdConfig);
+    /**
+     * Begin tracking: create IDs, start the session and install listeners. Runs at
+     * construction when consent allows it, otherwise on setConsent(true).
+     */
+    private start;
+    private readStoredConsent;
+    /** A stored refusal always wins; otherwise opt-in mode needs an explicit grant. */
+    private consentAllowsTracking;
+    /**
+     * While the SDK isn't running: hold the call for replay if consent is still pending,
+     * drop it if consent was refused. Returns true when the caller should stop.
+     */
+    private deferUntilConsent;
+    /**
+     * Record the visitor's tracking consent (persisted in localStorage).
+     * - true: start tracking now and send identify/track calls held while waiting.
+     * - false: stop tracking, drop held calls and delete Tappd identifiers and caches
+     *   from this browser. An existing push subscription is left alone; call
+     *   unsubscribeFromPush() as well if the visitor withdrew consent for push.
+     */
+    setConsent(granted: boolean): void;
+    /** Current consent choice ('pending' when none was made). */
+    getConsent(): ConsentState;
+    /** True when the SDK is allowed to track this visitor right now. */
+    hasConsent(): boolean;
+    private stopTracking;
+    /** Remove every Tappd key except the consent choice and push bookkeeping. */
+    private clearStoredData;
     /**
      * Get or create anonymous ID (stored in localStorage)
      */
