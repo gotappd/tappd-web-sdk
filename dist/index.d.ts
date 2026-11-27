@@ -443,6 +443,11 @@ export declare class TappdSDK {
      */
     private static readonly PUSH_PROMPT_DISMISSED_KEY;
     private static readonly PUSH_PROMPT_SNOOZE_MS;
+    private static readonly PUSH_ENDPOINT_KEY;
+    private getStoredPushEndpoint;
+    private setStoredPushEndpoint;
+    /** Tell Tappd a subscription is gone so the profile stops showing it as active. */
+    private reportPushEndpointRemoved;
     private isPushSupported;
     /**
      * Fetch the app's web push settings (cached for the page's lifetime).

@@ -2464,6 +2464,36 @@ export class TappdSDK {
 
   private static readonly PUSH_PROMPT_DISMISSED_KEY = '_tappd_push_prompt_dismissed_at';
   private static readonly PUSH_PROMPT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
+  // Endpoint last registered with Tappd from this browser. Browsers don't tell the site
+  // when notifications are turned off in settings, so the next visit uses this to report it.
+  private static readonly PUSH_ENDPOINT_KEY = '_tappd_push_endpoint';
+
+  private getStoredPushEndpoint(): string | null {
+    try {
+      return localStorage.getItem(TappdSDK.PUSH_ENDPOINT_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  private setStoredPushEndpoint(endpoint: string | null): void {
+    try {
+      if (endpoint) localStorage.setItem(TappdSDK.PUSH_ENDPOINT_KEY, endpoint);
+      else localStorage.removeItem(TappdSDK.PUSH_ENDPOINT_KEY);
+    } catch {
+      // localStorage not available
+    }
+  }
+
+  /** Tell Tappd a subscription is gone so the profile stops showing it as active. */
+  private async reportPushEndpointRemoved(endpoint: string): Promise<void> {
+    try {
+      await this.post('/web-push/unsubscribe', { subscription: { endpoint } });
+      this.log('[Tappd SDK] Reported removed push subscription');
+    } catch (error) {
+      this.log('Error reporting removed push subscription:', error);
+    }
+  }
 
   private isPushSupported(): boolean {
     return (
@@ -2604,6 +2634,13 @@ export class TappdSDK {
       osName: this.detectBrowserName(),
       metadata: { userAgent: navigator.userAgent },
     });
+
+    // The browser replaced the subscription (e.g. site data cleared): retire the old one.
+    const previous = this.getStoredPushEndpoint();
+    this.setStoredPushEndpoint(subscription.endpoint);
+    if (previous && previous !== subscription.endpoint) {
+      await this.reportPushEndpointRemoved(previous);
+    }
   }
 
   private detectBrowserName(): string {
@@ -2750,6 +2787,7 @@ export class TappdSDK {
         }
 
         this.pushSubscription = null;
+        this.setStoredPushEndpoint(null);
         this.log('[Tappd SDK] Successfully unsubscribed from push notifications');
       }
     } catch (error) {
@@ -2769,6 +2807,19 @@ export class TappdSDK {
     if (!config.enabled) {
       this.log('[Tappd SDK] Web push is not enabled for this app');
       return;
+    }
+
+    // Notifications were turned off (or reset) in browser settings since this visitor
+    // subscribed: the subscription no longer works, so remove it from their profile.
+    const storedEndpoint = this.getStoredPushEndpoint();
+    if (storedEndpoint && Notification.permission !== 'granted') {
+      this.setStoredPushEndpoint(null);
+      try {
+        sessionStorage.removeItem('_tappd_push_synced');
+      } catch {
+        // sessionStorage not available
+      }
+      await this.reportPushEndpointRemoved(storedEndpoint);
     }
 
     if (Notification.permission === 'granted') {
