@@ -2604,7 +2604,8 @@ export class TappdSDK {
             if (!this.autoPromptPush)
                 return;
             const prompt = config.prompt;
-            if (!prompt || !prompt.enabled || !prompt.autoPrompt) {
+            // 'custom': the site shows the prompt from its own button via showPermissionPrompt().
+            if (!prompt || !prompt.enabled || !prompt.autoPrompt || prompt.type === 'custom') {
                 this.log('[Tappd SDK] Web push auto-prompt is off; call showPermissionPrompt() to ask');
                 return;
             }
@@ -2634,8 +2635,7 @@ export class TappdSDK {
                     return;
                 if (Notification.permission === 'granted' && !this.isPushOptedOut())
                     return;
-                const type = prompt.type === 'custom' ? 'slidedown' : prompt.type;
-                this.showPermissionPrompt(type).catch(() => { });
+                this.showPermissionPrompt(prompt.type).catch(() => { });
             }, delayMs);
         });
     }
