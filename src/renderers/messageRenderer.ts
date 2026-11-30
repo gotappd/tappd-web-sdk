@@ -5,6 +5,7 @@
 
 import type { InAppMessage, InAppMessageConfig } from '../types/inAppMessage';
 import { renderBlocks, type BlockRenderCallbacks } from './blockRenderer';
+import type { IamGameSession } from '../iamGames';
 import {
   applyStyleMap,
   resolveIamBannerContainerStyle,
@@ -27,6 +28,7 @@ function makeBlockCallbacks(message: InAppMessage, options: RenderOptions): Bloc
     onFormSubmit: (formData, submitAction) => {
       options.onFormSubmit?.(message._id, formData, submitAction);
     },
+    game: options.game,
   };
 }
 
@@ -37,6 +39,8 @@ interface RenderOptions {
   onNavigatePage?: (messageId: string, pageIndex: number) => void;
   containerId?: string;
   currentPageIndex?: number;
+  /** Game state for messages with `config.game`; kept by the SDK across page renders. */
+  game?: IamGameSession;
 }
 
 function getBlocks(config: InAppMessageConfig, pageIndex: number = 0): any[] {
@@ -237,8 +241,10 @@ function createScrollStack(
   const scrollArea = document.createElement('div');
   scrollArea.className = 'tappd-message-content';
   scrollArea.style.padding = `${resolveIamScrollPaddingPx()}px`;
-  scrollArea.style.overflow = 'auto';
+  scrollArea.style.overflowX = 'hidden';
+  scrollArea.style.overflowY = 'auto';
   scrollArea.style.width = '100%';
+  scrollArea.style.boxSizing = 'border-box';
   if (fillParent) {
     scrollArea.style.flex = '1';
     scrollArea.style.minHeight = '0';
@@ -372,8 +378,17 @@ function renderOverlayModalShell(
   }
   applyOverlayViewportPadding(overlayEl, config);
 
+  // Close on a backdrop tap only when the press also started on the backdrop. A drag that
+  // starts inside the message (scratching a card, selecting text) can end with the browser
+  // aiming the click at the overlay, which must not close the message.
+  let pressStartedOnOverlay = false;
+  overlayEl.addEventListener('pointerdown', (e) => {
+    pressStartedOnOverlay = e.target === overlayEl;
+  }, true);
   overlayEl.addEventListener('click', (e) => {
-    if (e.target === overlayEl && config.dismissible !== false) {
+    const startedHere = pressStartedOnOverlay;
+    pressStartedOnOverlay = false;
+    if (e.target === overlayEl && startedHere && config.dismissible !== false) {
       options.onDismiss?.(message._id);
     }
   });
@@ -529,6 +544,7 @@ export function renderMessage(
   options: RenderOptions = {}
 ): HTMLElement {
   const config = message.config;
+  options.game?.beginRender();
   const messageType = config.containerSettings?.displayType || config.messageType || 'modal';
 
   let container: HTMLElement;

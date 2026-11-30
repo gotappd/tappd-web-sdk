@@ -21,10 +21,57 @@ import { renderMessage } from '../renderers/messageRenderer';
 import { collectFormFields, fillPlaceholders, isEligible, pickVariant, isMobileViewport, pageStep, readSubmission, } from './rules';
 import { TriggerEngine } from './triggers';
 import { fillWheelSlices, spinWheel } from './wheel';
+import { IamGameSession, findGameBlock } from '../iamGames';
 const HISTORY_KEY = '_tappd_forms';
 const PAGE_COUNT_KEY = '_tappd_form_pages';
 const SLOT_RETRY_MS = 3000;
 const SLOT_RETRY_LIMIT = 10;
+/** Scratch / gift box: pause on the revealed prize before the next page. */
+const GAME_REVEAL_PAUSE_MS = 1200;
+const GAME_LOCKED_HINT = 'Enter your email to play';
+/** Blocks of a page, including those nested in rows. */
+function pageBlocksDeep(blocks) {
+    const out = [];
+    const walk = (list) => {
+        var _a, _b;
+        for (const b of Array.isArray(list) ? list : []) {
+            if (!b)
+                continue;
+            out.push(b);
+            const cells = (_b = (_a = b === null || b === void 0 ? void 0 : b.config) === null || _a === void 0 ? void 0 : _a.row) === null || _b === void 0 ? void 0 : _b.cells;
+            if (Array.isArray(cells))
+                for (const cell of cells)
+                    walk(cell);
+        }
+    };
+    walk(blocks);
+    return out;
+}
+/**
+ * Scratch reveal text may use {{ wheel_prize }} / {{ discount_code }}. Those are filled per
+ * render, before the prize is known, so turn them into game tokens the session fills on reveal.
+ */
+function scratchPlaceholdersToGameTokens(config) {
+    const walk = (v) => {
+        var _a, _b;
+        if (Array.isArray(v))
+            return v.map(walk);
+        if (v && typeof v === 'object') {
+            const out = {};
+            for (const k of Object.keys(v))
+                out[k] = walk(v[k]);
+            if (out.type === 'scratch' && typeof ((_b = (_a = out.config) === null || _a === void 0 ? void 0 : _a.scratch) === null || _b === void 0 ? void 0 : _b.revealText) === 'string') {
+                const text = out.config.scratch.revealText
+                    .replace(/\{\{\s*wheel_prize\s*\}\}/g, '[[game.prize]]')
+                    .replace(/\{\{\s*discount_code\s*\}\}/g, '[[game.code]]');
+                out.config = Object.assign(Object.assign({}, out.config), { scratch: Object.assign(Object.assign({}, out.config.scratch), { revealText: text }) });
+            }
+            return out;
+        }
+        return v;
+    };
+    return walk(config);
+}
 function storageGet(store, key) {
     try {
         return store ? store.getItem(key) : null;
@@ -200,9 +247,44 @@ export class SignupForms {
             form, config: (variant === null || variant === void 0 ? void 0 : variant.config) || form.config, variantId: variant === null || variant === void 0 ? void 0 : variant.id,
             slotId, element: null, pageIndex: 0, values: {}, submitted: false, busy: false,
         };
+        this.open.game = this.createGame(this.open);
         this.render();
         this.updateHistory(form.id, { views: (((_a = this.history()[form.id]) === null || _a === void 0 ? void 0 : _a.views) || 0) + 1 });
         this.sendEvents(form.id, [{ type: 'view' }], variant === null || variant === void 0 ? void 0 : variant.id);
+    }
+    /**
+     * Scratch card or gift boxes: prizes are the form's wheel labels and the draw comes from the
+     * email submit (no /play), so the game stays locked until handleSubmit unlocks it.
+     */
+    createGame(o) {
+        var _a;
+        const labels = (o.form.wheel || []).map((s) => { var _a; return String((_a = s === null || s === void 0 ? void 0 : s.label) !== null && _a !== void 0 ? _a : ''); });
+        if (!labels.length)
+            return undefined;
+        const config = o.config || {};
+        const location = findGameBlock(config);
+        if (!location || location.type === 'wheel')
+            return undefined;
+        const pages = Array.isArray(config.pages) ? config.pages : [];
+        const page = pages[location.pageIndex];
+        const pageBlocks = ((_a = page === null || page === void 0 ? void 0 : page.blocks) === null || _a === void 0 ? void 0 : _a.length) ? page.blocks : config.blocks;
+        // Skip the hint when the page's own copy already talks about the email.
+        const mentionsEmail = pageBlocksDeep(pageBlocks).some((b) => {
+            var _a, _b, _c, _d;
+            const text = (b === null || b === void 0 ? void 0 : b.type) === 'text' ? (_b = (_a = b.config) === null || _a === void 0 ? void 0 : _a.text) === null || _b === void 0 ? void 0 : _b.content : (b === null || b === void 0 ? void 0 : b.type) === 'html' ? (_d = (_c = b.config) === null || _c === void 0 ? void 0 : _c.html) === null || _d === void 0 ? void 0 : _d.content : '';
+            return typeof text === 'string' && /e-?mail/i.test(text);
+        });
+        return new IamGameSession({ pages: config.pages, blocks: config.blocks, game: { prizes: labels.map((label) => ({ label })) } }, {
+            requestPlay: () => Promise.reject(new Error('Signup form games are played through the email submit')),
+            locked: true,
+            lockedHint: mentionsEmail ? '' : GAME_LOCKED_HINT,
+            onRevealed: () => {
+                setTimeout(() => {
+                    if (this.open === o && o.pageIndex === location.pageIndex)
+                        this.advance();
+                }, GAME_REVEAL_PAUSE_MS);
+            },
+        });
     }
     render() {
         const o = this.open;
@@ -212,11 +294,12 @@ export class SignupForms {
         const pseudoMessage = {
             _id: o.slotId,
             // Steps advance only through a successful submit, so hide the generic Previous/Next buttons.
-            config: Object.assign(Object.assign({}, fillWheelSlices(fillPlaceholders(o.config, o.values), (o.form.wheel || []).map((s) => s.label))), { showNavigationButtons: false }),
+            config: Object.assign(Object.assign({}, fillWheelSlices(fillPlaceholders(o.game ? scratchPlaceholdersToGameTokens(o.config) : o.config, o.values), (o.form.wheel || []).map((s) => s.label))), { showNavigationButtons: false }),
         };
         o.element = renderMessage(pseudoMessage, {
             currentPageIndex: o.pageIndex,
             containerId: this.host.containerId,
+            game: o.game,
             onDismiss: () => this.close('dismissed'),
             onNavigatePage: (_id, pageIndex) => {
                 o.pageIndex = pageIndex;
@@ -243,7 +326,7 @@ export class SignupForms {
     }
     handleSubmit(data) {
         return __awaiter(this, void 0, void 0, function* () {
-            var _a, _b, _c;
+            var _a, _b, _c, _d, _e, _f;
             const o = this.open;
             if (!o || o.busy)
                 return;
@@ -282,10 +365,25 @@ export class SignupForms {
                         this.host.identify(result.externalId, parsed.email).catch(() => undefined);
                     if (result.code)
                         this.applyShopifyDiscount(result.code);
-                    // Let the wheel land on the server's prize before showing the result page.
-                    if (result.wheelIndex != null) {
+                    if (result.wheelIndex != null && o.game) {
+                        const prizeIndex = Number(result.wheelIndex);
+                        o.game.unlock({
+                            prizeIndex,
+                            label: ((_d = (_c = o.form.wheel) === null || _c === void 0 ? void 0 : _c[prizeIndex]) === null || _d === void 0 ? void 0 : _d.label) || '',
+                            code: result.code || null,
+                            message: null,
+                        });
+                        // Game on this page: the customer scratches / picks a box, and onRevealed advances.
+                        // Otherwise fall through and show it revealed on the page it sits on.
+                        if (((_e = o.game.location) === null || _e === void 0 ? void 0 : _e.pageIndex) === o.pageIndex) {
+                            this.setSubmitting(true);
+                            return;
+                        }
+                    }
+                    else if (result.wheelIndex != null) {
+                        // Let the wheel land on the server's prize before showing the result page.
                         this.setSubmitting(true);
-                        yield spinWheel(((_c = o.element) === null || _c === void 0 ? void 0 : _c.closest('.tappd-message-overlay')) || o.element, Number(result.wheelIndex));
+                        yield spinWheel(((_f = o.element) === null || _f === void 0 ? void 0 : _f.closest('.tappd-message-overlay')) || o.element, Number(result.wheelIndex));
                         if (this.open !== o)
                             return;
                     }

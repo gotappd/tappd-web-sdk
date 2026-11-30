@@ -117,6 +117,8 @@ export declare class TappdSDK {
     private activeMessageId;
     private messagePageIndices;
     private messageContainers;
+    /** Game result / reveal state per message id; pages re-render from config, this survives them. */
+    private iamGameSessions;
     private messagePollingTimer;
     private activityTimer;
     private lastActivityTime;
@@ -416,6 +418,16 @@ export declare class TappdSDK {
      * Track message event
      */
     trackMessageEvent(messageId: string, eventType: string, metadata: Record<string, any>): Promise<void>;
+    /**
+     * Game state for a message with `config.game` (wheel / scratch / giftbox), created on first
+     * render and reused for every page render after that.
+     */
+    private getIamGameSession;
+    /**
+     * Server draws the prize for a game message. One play per message; retries return the
+     * same prize. Resolves with the response `data`.
+     */
+    private playInAppMessageGame;
     /**
      * Promote an in-app message open/click to the server delivery log.
      */

@@ -22,6 +22,30 @@ export function getStyles(): string {
     /* Message Content */
     .tappd-message-content {
       position: relative;
+      overflow-x: hidden;
+      overflow-y: auto;
+      /* Long messages still scroll by touch, wheel or trackpad; no scrollbar chrome. */
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    .tappd-message-content::-webkit-scrollbar {
+      display: none;
+      width: 0;
+      height: 0;
+    }
+
+    /* Padding and borders sit inside each element's width, so 100%-wide blocks never overflow. */
+    .tappd-message,
+    .tappd-message *,
+    .tappd-message *::before,
+    .tappd-message *::after {
+      box-sizing: border-box;
+    }
+
+    /* Store themes often add margins to bare buttons and fields; SDK spacing comes from block config. */
+    .tappd-message :where(button, input, select, textarea) {
+      margin: 0;
+      max-width: 100%;
     }
     
     /* Blocks — spacing comes from block config (preview parity) */
@@ -135,6 +159,40 @@ export function getStyles(): string {
     .tappd-button:focus-visible {
       outline: 2px solid var(--tappd-accent, #2563eb);
       outline-offset: 2px;
+    }
+
+    /* Games (wheel / scratch / giftbox) */
+    .tappd-iam-game .tappd-game-target:focus-visible,
+    .tappd-iam-game .tappd-giftbox:focus-visible {
+      outline: 2px solid var(--tappd-accent, #2563eb);
+      outline-offset: 3px;
+    }
+
+    .tappd-iam-game .tappd-sr-only:not(:focus) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .tappd-giftbox-lid {
+      transition: transform 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+    }
+
+    .tappd-giftbox.tappd-open .tappd-giftbox-lid {
+      transform: translateY(-58%) rotate(-14deg);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .tappd-giftbox-lid,
+      .tappd-scratch-canvas {
+        transition: none !important;
+      }
     }
 
     .tappd-button {

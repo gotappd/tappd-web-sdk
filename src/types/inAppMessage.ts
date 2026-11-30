@@ -21,7 +21,22 @@ export type NotificationAnimationDirection = 'up' | 'down' | 'left' | 'right';
 
 export type Alignment = 'left' | 'center' | 'right' | 'full' | 'justify';
 
-export type BlockType = 'image' | 'text' | 'button' | 'html' | 'row' | 'form' | 'input' | 'spacer' | 'countdown' | 'wheel';
+export type BlockType =
+  | 'image'
+  | 'text'
+  | 'button'
+  | 'html'
+  | 'row'
+  | 'form'
+  | 'input'
+  | 'spacer'
+  | 'countdown'
+  | 'wheel'
+  | 'scratch'
+  | 'giftbox';
+
+/** Block types that are games (one per message; see docs/IAM_GAMES_PLAN.md). */
+export type GameBlockType = 'wheel' | 'scratch' | 'giftbox';
 
 export interface SpacingConfig {
   padding?: number;
@@ -58,7 +73,16 @@ export interface TextBlockConfig extends SpacingConfig {
   color?: string;
 }
 
-export type ButtonActionType = 'none' | 'close' | 'track_event' | 'update_profile' | 'link';
+export type ButtonActionType =
+  | 'none'
+  | 'close'
+  | 'track_event'
+  | 'update_profile'
+  | 'link'
+  /** Starts the game block on the current page. */
+  | 'play_game'
+  /** Copies [[game.code]] to the clipboard; the label reads "Copied" for 2s. */
+  | 'copy_code';
 
 export interface ButtonAction {
   type: ButtonActionType;
@@ -101,6 +125,77 @@ export interface CountdownBlockConfig extends SpacingConfig, CountdownSettings {
   /** What shows at zero: a message (default), the timer at zero, or nothing. */
   expiredBehavior?: 'text' | 'zero' | 'hide';
   expiredText?: string;
+}
+
+export interface ScratchBlockConfig {
+  /** px, default 300, 160..480 */
+  width?: number;
+  /** px, default 160, 100..320 */
+  height?: number;
+  /** default '#9CA3AF' */
+  coverColor?: string;
+  /** Drawn over coverColor. Needs CORS headers, otherwise it is skipped. */
+  coverImage?: string;
+  /** default 'Scratch here' */
+  coverText?: string;
+  /** default '#FFFFFF' */
+  coverTextColor?: string;
+  /** default '#FFFFFF' */
+  revealBackground?: string;
+  /** default '#111827' */
+  revealTextColor?: string;
+  /** default '[[game.prize]]'; game tokens are filled in */
+  revealText?: string;
+  /** Share scratched before the cover clears, 0.2..0.9, default 0.5 */
+  threshold?: number;
+  /** default 12 */
+  borderRadius?: number;
+  alignment?: 'left' | 'center' | 'right';
+  padding?: number;
+}
+
+export interface GiftBoxBlockConfig {
+  /** 2..6, default 3 */
+  count?: number;
+  /** px per box, default 84, 56..140 */
+  size?: number;
+  /** default '#DC2626' */
+  boxColor?: string;
+  /** default '#FBBF24' */
+  ribbonColor?: string;
+  /** default: inherits the text colour */
+  revealTextColor?: string;
+  alignment?: 'left' | 'center' | 'right';
+  padding?: number;
+}
+
+/** What the server drew. Present on `config.game.result` once the message has been played. */
+export interface IamGameResult {
+  prizeIndex: number;
+  label: string;
+  code: string | null;
+  message: string | null;
+}
+
+/** Prize as delivered to the device (odds and discount ids are stripped server-side). */
+export interface IamGamePrize {
+  label: string;
+  message?: string;
+}
+
+/** Delivered shape of `config.game`. */
+export interface IamGameConfig {
+  prizes: IamGamePrize[];
+  /** Page to show after the reveal; default: next page if any. */
+  revealPageIndex?: number;
+  /** Delay before moving to revealPageIndex, default 1500. */
+  autoAdvanceMs?: number;
+  result?: IamGameResult | null;
+}
+
+/** POST /in-app-messages/:messageId/play → data */
+export interface IamGamePlayResponse extends IamGameResult {
+  alreadyPlayed?: boolean;
 }
 
 export interface RowBlockConfig {
@@ -191,6 +286,10 @@ export interface BlockConfig {
   countdown?: CountdownBlockConfig;
   /** Spin-to-win wheel (signup forms only); see forms/wheel.ts. */
   wheel?: import('../forms/wheel').WheelBlockConfig;
+  /** Scratch & reveal (in-app messages only). */
+  scratch?: ScratchBlockConfig;
+  /** Pick a gift (in-app messages only). */
+  giftbox?: GiftBoxBlockConfig;
 }
 
 export interface Block {
@@ -291,6 +390,8 @@ export interface InAppMessageConfig {
   notificationPosition?: 'top' | 'bottom' | 'left' | 'right';
   containerSettings?: MessageContainerSettings;
   contentSettings?: ContentSettings;
+  /** Prizes for the message's game block (wheel / scratch / giftbox). */
+  game?: IamGameConfig;
   triggerConfig?: TriggerConfig;
   expirationConfig?: ExpirationConfig;
   version?: string;

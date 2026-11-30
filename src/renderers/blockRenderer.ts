@@ -6,6 +6,8 @@ import type { Block, SpacingConfig, InputField, FormBlockConfig, CountdownBlockC
 import { countdownParts, countdownSpokenText, resolveCountdownEnd } from '../iamCountdown';
 import { imageShapeCorners, imageShapeIsSquareCrop } from '../iamImageShape';
 import { renderWheelBlock } from '../forms/wheel';
+import { applyGameTokensToBlock, blockHasGameTokens, type IamGameSession } from '../iamGames';
+import { renderGiftBoxBlock, renderIamWheelBlock, renderScratchBlock } from './gameBlocks';
 
 function fieldIsPii(f: InputField): boolean {
   if (f.pii) return true;
@@ -51,6 +53,11 @@ function collectFormData(form: HTMLFormElement, fields: InputField[]): Record<st
 export interface BlockRenderCallbacks {
   onButtonClick?: (link: string, text: string, action?: any) => void;
   onFormSubmit?: (formData: Record<string, any>, submitAction?: any) => void;
+  /**
+   * In-app messages with `config.game`: per-message game state. Wires the game block, the
+   * `play_game` / `copy_code` button actions and [[game.*]] tokens.
+   */
+  game?: IamGameSession;
 }
 
 function applySpacing(el: HTMLElement, s?: SpacingConfig): void {
@@ -202,7 +209,8 @@ export function renderTextBlock(block: Block): HTMLElement {
  */
 export function renderButtonBlock(
   block: Block,
-  onButtonClick?: (link: string, text: string, action?: any) => void
+  onButtonClick?: (link: string, text: string, action?: any) => void,
+  game?: IamGameSession
 ): HTMLElement {
   const config = block.config.button;
   if (!config) {
@@ -231,6 +239,8 @@ export function renderButtonBlock(
   }
 
   button.style.padding = '10px 20px';
+  // Spacing comes from the wrapper; a store theme's button margin must not widen it.
+  button.style.margin = '0';
   button.style.border = 'none';
   button.style.borderRadius = '4px';
   button.style.cursor = 'pointer';
@@ -292,6 +302,25 @@ export function renderButtonBlock(
         }
         return;
       }
+    }
+
+    if (config.action?.type === 'play_game') {
+      game?.play();
+      onButtonClick?.(config.link || '#', config.text || '', config.action);
+      return;
+    }
+
+    if (config.action?.type === 'copy_code') {
+      const label = button.textContent || '';
+      game?.copyCode().then((ok) => {
+        if (!ok) return;
+        button.textContent = 'Copied';
+        setTimeout(() => {
+          button.textContent = label;
+        }, 2000);
+      });
+      onButtonClick?.(config.link || '#', config.text || '', config.action);
+      return;
     }
 
     if (config.action && config.action.type !== 'none') {
@@ -837,7 +866,22 @@ export function renderRowBlock(block: Block, callbacks?: BlockRenderCallbacks): 
  * Render a block based on its type
  */
 export function renderBlock(block: Block, callbacks?: BlockRenderCallbacks): HTMLElement {
+  const game = callbacks?.game;
+  if (game && blockHasGameTokens(block)) {
+    // Tokens are blank until the prize is revealed; the session re-renders this block then.
+    const render = () => renderBlockByType(applyGameTokensToBlock(block, game.tokenResult), callbacks);
+    const el = render();
+    if (!game.revealed) game.registerTokenBlock(el, render);
+    return el;
+  }
+  return renderBlockByType(block, callbacks);
+}
+
+function renderBlockByType(block: Block, callbacks?: BlockRenderCallbacks): HTMLElement {
   const cb = callbacks?.onButtonClick;
+  const game = callbacks?.game;
+  // Only the message's first game block is wired; any others render nothing.
+  const wiredGame = game && game.isGameBlock(block.id) ? game : undefined;
 
   switch (block.type) {
     case 'image':
@@ -845,7 +889,7 @@ export function renderBlock(block: Block, callbacks?: BlockRenderCallbacks): HTM
     case 'text':
       return renderTextBlock(block);
     case 'button':
-      return renderButtonBlock(block, cb);
+      return renderButtonBlock(block, cb, game);
     case 'html':
       return renderHtmlBlock(block);
     case 'row':
@@ -859,7 +903,12 @@ export function renderBlock(block: Block, callbacks?: BlockRenderCallbacks): HTM
     case 'countdown':
       return renderCountdownBlock(block);
     case 'wheel':
-      return renderWheelBlock(block);
+      if (!game) return renderWheelBlock(block); // signup forms
+      return wiredGame ? renderIamWheelBlock(block, wiredGame) : document.createElement('div');
+    case 'scratch':
+      return wiredGame ? renderScratchBlock(block, wiredGame) : document.createElement('div');
+    case 'giftbox':
+      return wiredGame ? renderGiftBoxBlock(block, wiredGame) : document.createElement('div');
     default:
       return document.createElement('div');
   }

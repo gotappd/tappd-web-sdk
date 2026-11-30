@@ -14,6 +14,7 @@ function makeBlockCallbacks(message, options) {
             var _a;
             (_a = options.onFormSubmit) === null || _a === void 0 ? void 0 : _a.call(options, message._id, formData, submitAction);
         },
+        game: options.game,
     };
 }
 function getBlocks(config, pageIndex = 0) {
@@ -172,8 +173,10 @@ function createScrollStack(message, options, config, blocks, pageIndex, fillPare
     const scrollArea = document.createElement('div');
     scrollArea.className = 'tappd-message-content';
     scrollArea.style.padding = `${resolveIamScrollPaddingPx()}px`;
-    scrollArea.style.overflow = 'auto';
+    scrollArea.style.overflowX = 'hidden';
+    scrollArea.style.overflowY = 'auto';
     scrollArea.style.width = '100%';
+    scrollArea.style.boxSizing = 'border-box';
     if (fillParent) {
         scrollArea.style.flex = '1';
         scrollArea.style.minHeight = '0';
@@ -294,9 +297,18 @@ function renderOverlayModalShell(message, options, className) {
         overlayEl.style.alignItems = 'center';
     }
     applyOverlayViewportPadding(overlayEl, config);
+    // Close on a backdrop tap only when the press also started on the backdrop. A drag that
+    // starts inside the message (scratching a card, selecting text) can end with the browser
+    // aiming the click at the overlay, which must not close the message.
+    let pressStartedOnOverlay = false;
+    overlayEl.addEventListener('pointerdown', (e) => {
+        pressStartedOnOverlay = e.target === overlayEl;
+    }, true);
     overlayEl.addEventListener('click', (e) => {
         var _a;
-        if (e.target === overlayEl && config.dismissible !== false) {
+        const startedHere = pressStartedOnOverlay;
+        pressStartedOnOverlay = false;
+        if (e.target === overlayEl && startedHere && config.dismissible !== false) {
             (_a = options.onDismiss) === null || _a === void 0 ? void 0 : _a.call(options, message._id);
         }
     });
@@ -434,9 +446,10 @@ function renderNotification(message, options) {
     return root;
 }
 export function renderMessage(message, options = {}) {
-    var _a;
+    var _a, _b;
     const config = message.config;
-    const messageType = ((_a = config.containerSettings) === null || _a === void 0 ? void 0 : _a.displayType) || config.messageType || 'modal';
+    (_a = options.game) === null || _a === void 0 ? void 0 : _a.beginRender();
+    const messageType = ((_b = config.containerSettings) === null || _b === void 0 ? void 0 : _b.displayType) || config.messageType || 'modal';
     let container;
     switch (messageType) {
         case 'banner':

@@ -4,6 +4,7 @@
  */
 
 import { renderMessage } from './renderers/messageRenderer';
+import { IamGameSession } from './iamGames';
 import { getStyles } from './renderers/styles';
 import {
   CUSTOMER_SYSTEM_ATTRIBUTE_KEYS,
@@ -142,6 +143,8 @@ export class TappdSDK {
   private activeMessageId: string | null = null;
   private messagePageIndices: Map<string, number> = new Map(); // Track current page index per message
   private messageContainers: Map<string, HTMLElement> = new Map(); // Track message containers for navigation
+  /** Game result / reveal state per message id; pages re-render from config, this survives them. */
+  private iamGameSessions: Map<string, IamGameSession> = new Map();
   private messagePollingTimer: number | null = null;
   private activityTimer: number | null = null;
   private lastActivityTime: number = Date.now();
@@ -1805,8 +1808,10 @@ export class TappdSDK {
         return;
       }
 
-      // Initialize page index for this message
-      this.messagePageIndices.set(message._id, 0);
+      // Initialize page index for this message (navigateToPage re-renders with the new index set)
+      if (!this.messagePageIndices.has(message._id)) {
+        this.messagePageIndices.set(message._id, 0);
+      }
 
       // Lock queue before render
       this.activeMessageId = message._id;
@@ -1870,6 +1875,7 @@ export class TappdSDK {
         },
         currentPageIndex: this.messagePageIndices.get(message._id) || 0,
         containerId: this.messageContainerId,
+        game: this.getIamGameSession(message),
       });
 
       // Store container reference
@@ -1999,9 +2005,10 @@ export class TappdSDK {
       // Remove from DOM
       this.removeMessage(messageId);
 
-      // Clean up tracking
+      // Clean up tracking (the game session stays, so a re-show keeps the result)
       this.messagePageIndices.delete(messageId);
       this.messageContainers.delete(messageId);
+      this.iamGameSessions.get(messageId)?.cancelAdvance();
 
       // Track navigation clicks
       await this.trackMessageEvent(messageId, 'navigation_click', {
@@ -2203,6 +2210,70 @@ export class TappdSDK {
     } catch (error) {
       this.log('[Tappd SDK] Track message event error:', error);
     }
+  }
+
+  /**
+   * Game state for a message with `config.game` (wheel / scratch / giftbox), created on first
+   * render and reused for every page render after that.
+   */
+  private getIamGameSession(message: any): IamGameSession | undefined {
+    const id = message?._id;
+    const game = message?.config?.game;
+    if (!id || !game || !Array.isArray(game.prizes) || game.prizes.length === 0) return undefined;
+    const existing = this.iamGameSessions.get(id);
+    if (existing) return existing;
+    const session = new IamGameSession(message.config, {
+      requestPlay: () => this.playInAppMessageGame(id),
+      onPlayed: (result, alreadyPlayed) => {
+        // Keep the result on the cached copy so a later render (or reload) shows it revealed.
+        const cached = this.messageCache.get(id);
+        if (cached?.config?.game) {
+          cached.config.game = { ...cached.config.game, result };
+          this.saveMessageCache();
+        }
+        this.trackMessageEvent(id, 'game_played', {
+          prizeIndex: result.prizeIndex,
+          label: result.label,
+          ...(alreadyPlayed ? { alreadyPlayed: true } : {}),
+        });
+      },
+      getPageIndex: () =>
+        this.displayedMessages.has(id) && this.messageContainers.has(id)
+          ? this.messagePageIndices.get(id) || 0
+          : null,
+      pageCount: () => {
+        const pages = (this.messageCache.get(id) || message)?.config?.pages;
+        return Array.isArray(pages) ? pages.length : 0;
+      },
+      navigate: (pageIndex) => {
+        this.navigateToPage(id, pageIndex);
+      },
+    });
+    this.iamGameSessions.set(id, session);
+    return session;
+  }
+
+  /**
+   * Server draws the prize for a game message. One play per message; retries return the
+   * same prize. Resolves with the response `data`.
+   */
+  private async playInAppMessageGame(messageId: string): Promise<any> {
+    const response = await fetch(`${this.apiUrl}/in-app-messages/${encodeURIComponent(messageId)}/play`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-App-Id': this.appId,
+      },
+      body: JSON.stringify({}),
+    });
+    if (!response.ok) {
+      throw new Error(`Request failed: ${response.statusText}`);
+    }
+    const result = await response.json();
+    if (!result?.success || !result.data) {
+      throw new Error('Game play failed');
+    }
+    return result.data;
   }
 
   /**

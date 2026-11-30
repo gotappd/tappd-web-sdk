@@ -43,6 +43,11 @@ export declare class SignupForms {
     private evaluate;
     private tryShow;
     private show;
+    /**
+     * Scratch card or gift boxes: prizes are the form's wheel labels and the draw comes from the
+     * email submit (no /play), so the game stays locked until handleSubmit unlocks it.
+     */
+    private createGame;
     private render;
     private pages;
     private handleSubmit;

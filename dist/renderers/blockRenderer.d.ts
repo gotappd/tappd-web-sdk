@@ -2,9 +2,15 @@
  * Block Renderer for In-App Messages
  */
 import type { Block } from '../types/inAppMessage';
+import { type IamGameSession } from '../iamGames';
 export interface BlockRenderCallbacks {
     onButtonClick?: (link: string, text: string, action?: any) => void;
     onFormSubmit?: (formData: Record<string, any>, submitAction?: any) => void;
+    /**
+     * In-app messages with `config.game`: per-message game state. Wires the game block, the
+     * `play_game` / `copy_code` button actions and [[game.*]] tokens.
+     */
+    game?: IamGameSession;
 }
 /**
  * Render an image block
@@ -17,7 +23,7 @@ export declare function renderTextBlock(block: Block): HTMLElement;
 /**
  * Render a button block
  */
-export declare function renderButtonBlock(block: Block, onButtonClick?: (link: string, text: string, action?: any) => void): HTMLElement;
+export declare function renderButtonBlock(block: Block, onButtonClick?: (link: string, text: string, action?: any) => void, game?: IamGameSession): HTMLElement;
 /**
  * Render an HTML block
  */
