@@ -383,7 +383,7 @@ export class SignupForms {
                     else if (result.wheelIndex != null) {
                         // Let the wheel land on the server's prize before showing the result page.
                         this.setSubmitting(true);
-                        yield spinWheel(((_f = o.element) === null || _f === void 0 ? void 0 : _f.closest('.tappd-message-overlay')) || o.element, Number(result.wheelIndex));
+                        yield spinWheel(((_f = o.element) === null || _f === void 0 ? void 0 : _f.closest('.tappd-message-overlay')) || o.element, Number(result.wheelIndex), Math.random, { win: !!result.code });
                         if (this.open !== o)
                             return;
                     }

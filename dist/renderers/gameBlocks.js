@@ -1,5 +1,7 @@
-import { renderWheelBlock, spinWheel, targetRotation } from '../forms/wheel';
-import { prefersReducedMotion, replaceGameTokens, scratchedShare, scratchThreshold, } from '../iamGames';
+import { markWinningSlice, renderWheelBlock, shadowFilter, spinWheel, targetRotation } from '../forms/wheel';
+import { burstConfetti } from '../confetti';
+import { ensureGameStyles } from './gameStyles';
+import { copyToClipboard, prefersReducedMotion, replaceGameTokens, scratchedShare, scratchThreshold, } from '../iamGames';
 const ERROR_TEXT = 'Something went wrong, try again';
 function clamp(value, min, max, fallback) {
     const n = Number(value);
@@ -68,6 +70,8 @@ export function renderIamWheelBlock(block, session) {
         const status = wheelEl.querySelector('.tappd-wheel-status');
         if (status)
             status.textContent = `You won ${result.label || labels[result.prizeIndex] || ''}`;
+        if (wheelEl.dataset.highlight && result.prizeIndex < labels.length)
+            markWinningSlice(wheelEl, result.prizeIndex);
         return finish(shell);
     }
     frame.classList.add('tappd-game-target');
@@ -86,7 +90,7 @@ export function renderIamWheelBlock(block, session) {
         frame.style.cursor = 'default';
         session
             .ensureResult()
-            .then((r) => spinWheel(shell.root, r.prizeIndex))
+            .then((r) => spinWheel(shell.root, r.prizeIndex, Math.random, { win: session.isWin(r) }))
             .then(() => {
             frame.removeAttribute('role');
             frame.removeAttribute('tabindex');
@@ -118,52 +122,278 @@ export function renderIamWheelBlock(block, session) {
 const GRID_COLS = 24;
 const GRID_ROWS = 12;
 const CHECK_EVERY_MS = 150;
+const BRUSH_SHARE = { small: 0.08, medium: 0.13, large: 0.2 };
+function parseHex(hex) {
+    const m = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec(String(hex || '').trim());
+    if (!m)
+        return null;
+    const h = m[1].length === 3 ? m[1].split('').map((c) => c + c).join('') : m[1];
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+}
+/** Mixes `hex` towards white (t > 0) or black (t < 0). Non-hex input comes back unchanged. */
+export function shade(hex, t) {
+    const rgb = parseHex(hex);
+    if (!rgb)
+        return hex;
+    const target = t >= 0 ? 255 : 0;
+    const k = Math.min(1, Math.abs(t));
+    const out = rgb.map((c) => Math.round(c + (target - c) * k));
+    return `#${out.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+}
+function isLight(hex) {
+    const rgb = parseHex(hex);
+    if (!rgb)
+        return true;
+    return (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255 > 0.6;
+}
+/** Card corner rule / mask for a shape (contract: IAM_GAMES_PLAN "Game styling v2"). */
+export function scratchShapeStyle(cfg, height) {
+    const shape = cfg.shape || 'rounded';
+    if (shape === 'circle')
+        return { radius: '50%' };
+    if (shape === 'pill')
+        return { radius: '9999px' };
+    if (shape === 'rectangle')
+        return { radius: '0' };
+    const r = clamp(cfg.borderRadius, 0, 200, 12);
+    if (shape === 'ticket') {
+        const notch = Math.round(Math.max(8, Math.min(16, height * 0.1)));
+        const mask = [
+            `radial-gradient(circle at 0 50%, transparent ${notch}px, #000 ${notch + 0.5}px) left / 50.5% 100% no-repeat`,
+            `radial-gradient(circle at 100% 50%, transparent ${notch}px, #000 ${notch + 0.5}px) right / 50.5% 100% no-repeat`,
+        ].join(',');
+        return { radius: `${Math.min(r, 14)}px`, mask };
+    }
+    return { radius: `${r}px` };
+}
+/** Deterministic 0..1 sequence so the sparkle layout is the same on every render. */
+function seeded(seed) {
+    let x = seed || 1;
+    return () => {
+        x = (x * 16807) % 2147483647;
+        return (x - 1) / 2147483646;
+    };
+}
+function drawStar(ctx, x, y, r) {
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.quadraticCurveTo(x, y, x, y + r);
+    ctx.quadraticCurveTo(x, y, x - r, y);
+    ctx.quadraticCurveTo(x, y, x, y - r);
+    ctx.fill();
+}
+/** Paints the cover fill + pattern over the whole canvas (before image and text). */
+export function paintScratchCover(ctx, w, h, cfg, dpr = 1) {
+    const c1 = cfg.coverColor || '#9CA3AF';
+    const style = cfg.coverStyle || 'solid';
+    const c2 = cfg.coverColor2 || shade(c1, -0.3);
+    if (style === 'gradient') {
+        const g = ctx.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, c1);
+        g.addColorStop(1, c2);
+        ctx.fillStyle = g;
+    }
+    else if (style === 'foil') {
+        const g = ctx.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, c1);
+        g.addColorStop(0.28, c2);
+        g.addColorStop(0.48, shade(c1, 0.55));
+        g.addColorStop(0.56, shade(c1, 0.2));
+        g.addColorStop(0.75, c2);
+        g.addColorStop(1, shade(c1, 0.15));
+        ctx.fillStyle = g;
+    }
+    else {
+        ctx.fillStyle = c1;
+    }
+    ctx.fillRect(0, 0, w, h);
+    const pattern = cfg.coverPattern || 'none';
+    if (pattern === 'none')
+        return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    const ink = isLight(c1) ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.18)';
+    if (pattern === 'dots') {
+        const gap = 14 * dpr;
+        ctx.fillStyle = ink;
+        for (let y = gap / 2; y < h; y += gap) {
+            const offset = Math.round(y / gap) % 2 ? gap / 2 : 0;
+            for (let x = gap / 2 + offset; x < w; x += gap) {
+                ctx.beginPath();
+                ctx.arc(x, y, 1.6 * dpr, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+    }
+    else if (pattern === 'stripes') {
+        ctx.strokeStyle = isLight(c1) ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.1)';
+        ctx.lineWidth = 5 * dpr;
+        const gap = 14 * dpr;
+        for (let x = -h; x < w; x += gap) {
+            ctx.beginPath();
+            ctx.moveTo(x, h);
+            ctx.lineTo(x + h, 0);
+            ctx.stroke();
+        }
+    }
+    else if (pattern === 'sparkle') {
+        const rand = seeded(Math.round(w * 7 + h * 13));
+        const count = Math.round((w * h) / (dpr * dpr * 900));
+        for (let i = 0; i < count; i++) {
+            const big = rand() > 0.82;
+            ctx.fillStyle = `rgba(255,255,255,${(big ? 0.75 : 0.45) + rand() * 0.2})`;
+            drawStar(ctx, rand() * w, rand() * h, (big ? 4 + rand() * 3 : 1.5 + rand() * 1.5) * dpr);
+        }
+    }
+    ctx.restore();
+}
+/** Icon, headline and subtext, centred as one group. */
+function drawCoverText(ctx, w, h, cfg, dpr, family) {
+    var _a;
+    const text = (_a = cfg.coverText) !== null && _a !== void 0 ? _a : 'Scratch here';
+    const icon = String(cfg.coverIcon || '').slice(0, 4);
+    const sub = cfg.coverSubtext || '';
+    if (!text && !icon && !sub)
+        return;
+    const cssH = h / dpr;
+    const cssW = w / dpr;
+    const auto = Math.max(14, Math.min(26, Math.min(cssH / 6, cssW / 11)));
+    const size = clamp(cfg.coverTextSize, 12, 40, auto) * dpr;
+    const subSize = Math.max(11, Math.round(size / dpr * 0.55)) * dpr;
+    const iconSize = Math.round(size * 1.35);
+    const lines = [];
+    if (icon)
+        lines.push({ text: icon, font: `${iconSize}px ${family}`, size: iconSize, alpha: 1 });
+    if (text)
+        lines.push({ text, font: `800 ${size}px ${family}`, size, alpha: 1 });
+    if (sub)
+        lines.push({ text: sub, font: `500 ${subSize}px ${family}`, size: subSize, alpha: 0.85 });
+    const gap = 4 * dpr;
+    const total = lines.reduce((sum, l) => sum + l.size * 1.15, 0) + gap * (lines.length - 1);
+    let y = h / 2 - total / 2;
+    const color = cfg.coverTextColor || '#FFFFFF';
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = color;
+    ctx.shadowColor = isLight(color) ? 'rgba(0,0,0,0.28)' : 'rgba(255,255,255,0.4)';
+    ctx.shadowBlur = 4 * dpr;
+    ctx.shadowOffsetY = 1 * dpr;
+    for (const l of lines) {
+        const lh = l.size * 1.15;
+        ctx.font = l.font;
+        ctx.globalAlpha = l.alpha;
+        ctx.fillText(l.text, w / 2, y + lh / 2, w * 0.86);
+        y += lh + gap;
+    }
+    ctx.restore();
+}
 export function renderScratchBlock(block, session) {
     var _a;
+    ensureGameStyles();
     const cfg = block.config.scratch || {};
+    const shape = cfg.shape || 'rounded';
     const width = clamp(cfg.width, 160, 480, 300);
-    const height = clamp(cfg.height, 100, 320, 160);
+    const height = shape === 'circle' ? width : clamp(cfg.height, 100, 320, 160);
     const threshold = scratchThreshold(cfg.threshold);
     const revealTemplate = typeof cfg.revealText === 'string' && cfg.revealText ? cfg.revealText : '[[game.prize]]';
+    const subTemplate = typeof cfg.revealSubtext === 'string' ? cfg.revealSubtext : '';
+    const revealColor = cfg.revealTextColor || '#111827';
     const shell = createShell('scratch', cfg.alignment, (_a = cfg.padding) !== null && _a !== void 0 ? _a : 8);
+    const shapeStyle = scratchShapeStyle(cfg, height);
+    const v1Shadow = cfg.shadow === undefined;
+    const filter = shadowFilter(cfg.shadow);
+    // The wrapper carries the drop shadow so it follows masked shapes such as the ticket.
+    const wrap = document.createElement('div');
+    wrap.className = 'tappd-scratch-wrap';
+    wrap.style.cssText = [
+        'display:inline-block',
+        'vertical-align:top',
+        'max-width:100%',
+        cfg.fullWidth ? 'width:100%' : `width:${width}px`,
+        filter ? `filter:${filter}` : '',
+    ].filter(Boolean).join(';');
+    shell.root.appendChild(wrap);
+    const borderWidth = clamp(cfg.borderWidth, 0, 8, 0);
     const card = document.createElement('div');
     card.className = 'tappd-scratch-card';
     card.style.cssText = [
         'position:relative',
-        'display:inline-block',
-        'vertical-align:top',
-        `width:${width}px`,
-        'max-width:100%',
+        'display:block',
+        'width:100%',
+        'box-sizing:border-box',
         `aspect-ratio:${width} / ${height}`,
-        `border-radius:${clamp(cfg.borderRadius, 0, 200, 12)}px`,
+        `border-radius:${shapeStyle.radius}`,
         'overflow:hidden',
-        `background:${cfg.revealBackground || '#FFFFFF'}`,
+        `background-color:${cfg.revealBackground || '#FFFFFF'}`,
+        cfg.revealImage ? `background-image:url("${String(cfg.revealImage).replace(/"/g, '%22')}")` : '',
+        'background-size:cover',
+        'background-position:center',
         'user-select:none',
         '-webkit-user-select:none',
-        'box-shadow:0 1px 3px rgba(0,0,0,0.12)',
-    ].join(';');
-    shell.root.appendChild(card);
+        borderWidth ? `border:${borderWidth}px ${cfg.borderStyle === 'dashed' ? 'dashed' : 'solid'} ${cfg.borderColor || '#FFFFFF'}` : '',
+        v1Shadow ? 'box-shadow:0 1px 3px rgba(0,0,0,0.12)' : '',
+        shapeStyle.mask ? `-webkit-mask:${shapeStyle.mask};mask:${shapeStyle.mask}` : '',
+    ].filter(Boolean).join(';');
+    wrap.appendChild(card);
     const reveal = document.createElement('div');
     reveal.className = 'tappd-scratch-reveal';
     reveal.setAttribute('aria-live', 'polite');
+    const autoSize = Math.round(Math.max(16, Math.min(28, height / 6)));
     reveal.style.cssText = [
         'position:absolute',
         'inset:0',
         'display:flex',
+        'flex-direction:column',
         'align-items:center',
         'justify-content:center',
-        'padding:12px',
+        `padding:${shape === 'circle' ? '18%' : shape === 'ticket' ? '12px 24px' : '12px'}`,
         'box-sizing:border-box',
         'text-align:center',
-        'font-size:20px',
-        'font-weight:700',
-        'line-height:1.3',
-        `color:${cfg.revealTextColor || '#111827'}`,
+        `color:${revealColor}`,
     ].join(';');
     card.appendChild(reveal);
+    const headline = document.createElement('div');
+    headline.className = 'tappd-scratch-prize';
+    headline.style.cssText = `font-size:${clamp(cfg.revealTextSize, 12, 48, autoSize)}px;font-weight:800;line-height:1.2;word-break:break-word;`;
+    const subline = document.createElement('div');
+    subline.className = 'tappd-scratch-subtext';
+    subline.style.cssText = 'margin-top:4px;font-size:13px;font-weight:500;line-height:1.35;opacity:0.85;';
+    reveal.appendChild(headline);
+    reveal.appendChild(subline);
+    let chip = null;
     const fillReveal = () => {
+        var _a;
         // The prize sits under the cover as soon as the server answers.
-        reveal.textContent = replaceGameTokens(revealTemplate, session.result);
+        headline.textContent = replaceGameTokens(revealTemplate, session.result);
+        const sub = replaceGameTokens(subTemplate, session.result);
+        subline.textContent = sub;
+        subline.style.display = sub ? '' : 'none';
+        const code = (_a = session.result) === null || _a === void 0 ? void 0 : _a.code;
+        if (cfg.showCode && code && !chip) {
+            chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'tappd-code-chip';
+            chip.setAttribute('aria-label', `Copy code ${code}`);
+            const value = document.createElement('span');
+            value.textContent = code;
+            const hintEl = document.createElement('small');
+            hintEl.textContent = 'Copy';
+            chip.appendChild(value);
+            chip.appendChild(hintEl);
+            chip.addEventListener('click', (e) => {
+                e.stopPropagation();
+                copyToClipboard(code).then((ok) => {
+                    if (!ok)
+                        return;
+                    hintEl.textContent = 'Copied';
+                    setTimeout(() => (hintEl.textContent = 'Copy'), 2000);
+                });
+            });
+            reveal.appendChild(chip);
+        }
     };
     fillReveal();
     if (session.result)
@@ -182,6 +412,25 @@ export function renderScratchBlock(block, session) {
         'transition:opacity 0.4s ease-out',
     ].join(';');
     card.appendChild(canvas);
+    let hintEl = null;
+    const showHint = () => {
+        if (hintEl || !cfg.hint || cfg.hint === 'none')
+            return;
+        hintEl = document.createElement('div');
+        hintEl.className = `tappd-scratch-hint tappd-scratch-${cfg.hint === 'swipe' ? 'swipe' : 'shine'}`;
+        hintEl.setAttribute('aria-hidden', 'true');
+        if (cfg.hint === 'swipe')
+            hintEl.appendChild(document.createElement('span'));
+        card.appendChild(hintEl);
+    };
+    const hideHint = () => {
+        const el = hintEl;
+        if (!el)
+            return;
+        hintEl = null;
+        el.classList.add('tappd-gone');
+        setTimeout(() => el.remove(), 260);
+    };
     const revealBtn = document.createElement('button');
     revealBtn.type = 'button';
     revealBtn.className = 'tappd-sr-only tappd-button';
@@ -193,6 +442,9 @@ export function renderScratchBlock(block, session) {
     if (session.locked) {
         canvas.style.cursor = 'default';
         revealBtn.disabled = true;
+    }
+    else {
+        showHint();
     }
     const ctx = canvas.getContext('2d');
     let dpr = 1;
@@ -207,24 +459,7 @@ export function renderScratchBlock(block, session) {
     let grid = new Array(GRID_COLS * GRID_ROWS).fill(false);
     let pixelsReadable = true;
     let coverImg = null;
-    const drawText = () => {
-        var _a;
-        if (!ctx)
-            return;
-        const text = (_a = cfg.coverText) !== null && _a !== void 0 ? _a : 'Scratch here';
-        if (!text)
-            return;
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-atop';
-        const family = (typeof getComputedStyle === 'function' && getComputedStyle(card).fontFamily) || 'sans-serif';
-        const size = Math.round(Math.max(14, Math.min(24, canvas.height / dpr / 7)) * dpr);
-        ctx.font = `700 ${size}px ${family}`;
-        ctx.fillStyle = cfg.coverTextColor || '#FFFFFF';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(text, canvas.width / 2, canvas.height / 2, canvas.width * 0.9);
-        ctx.restore();
-    };
+    const family = () => (typeof getComputedStyle === 'function' && getComputedStyle(card).fontFamily) || 'sans-serif';
     const drawImage = () => {
         if (!ctx || !coverImg || !coverImg.naturalWidth)
             return;
@@ -248,11 +483,10 @@ export function renderScratchBlock(block, session) {
         ctx.save();
         ctx.globalCompositeOperation = 'source-over';
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = cfg.coverColor || '#9CA3AF';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        paintScratchCover(ctx, canvas.width, canvas.height, cfg, dpr);
         ctx.restore();
         drawImage();
-        drawText();
+        drawCoverText(ctx, canvas.width, canvas.height, cfg, dpr, family());
         grid = new Array(GRID_COLS * GRID_ROWS).fill(false);
     };
     const setup = () => {
@@ -264,7 +498,8 @@ export function renderScratchBlock(block, session) {
         dpr = Math.max(1, Math.min(3, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
         canvas.width = Math.max(1, Math.round(cssW * dpr));
         canvas.height = Math.max(1, Math.round(cssH * dpr));
-        brush = Math.max(14, Math.min(cssW, cssH) * 0.13) * dpr;
+        const share = BRUSH_SHARE[cfg.brushSize || 'medium'] || BRUSH_SHARE.medium;
+        brush = Math.max(10, Math.min(cssW, cssH) * share) * dpr;
         ready = true;
         drawCover();
     };
@@ -275,7 +510,7 @@ export function renderScratchBlock(block, session) {
             coverImg = img;
             if (ready && !cleared) {
                 drawImage();
-                drawText();
+                drawCoverText(ctx, canvas.width, canvas.height, cfg, dpr, family());
             }
         };
         img.src = cfg.coverImage;
@@ -283,10 +518,8 @@ export function renderScratchBlock(block, session) {
     // Size the bitmap once the card has a layout; draw at the configured size meanwhile.
     canvas.width = width;
     canvas.height = height;
-    if (ctx) {
-        ctx.fillStyle = cfg.coverColor || '#9CA3AF';
-        ctx.fillRect(0, 0, width, height);
-    }
+    if (ctx)
+        paintScratchCover(ctx, width, height, cfg, 1);
     requestAnimationFrame(() => {
         if (canvas.isConnected)
             setup();
@@ -297,6 +530,7 @@ export function renderScratchBlock(block, session) {
         if (cleared)
             return;
         cleared = true;
+        hideHint();
         canvas.style.pointerEvents = 'none';
         revealBtn.remove();
         const reduced = prefersReducedMotion();
@@ -305,6 +539,8 @@ export function renderScratchBlock(block, session) {
         canvas.style.opacity = '0';
         setTimeout(() => canvas.remove(), reduced ? 0 : 450);
         session.completeReveal();
+        if (cfg.confetti && session.isWin())
+            burstConfetti(card, cfg.confettiColors);
     };
     const request = () => {
         if (requested)
@@ -396,6 +632,7 @@ export function renderScratchBlock(block, session) {
             return;
         e.preventDefault();
         e.stopPropagation();
+        hideHint();
         setup();
         request();
         drawing = true;
@@ -448,6 +685,7 @@ export function renderScratchBlock(block, session) {
             revealBtn.disabled = false;
             hint === null || hint === void 0 ? void 0 : hint.remove();
             hint = null;
+            showHint();
             fillReveal();
         },
     });
@@ -457,25 +695,39 @@ export function renderScratchBlock(block, session) {
 /* Gift box                                                                                    */
 /* ------------------------------------------------------------------------------------------ */
 function giftBox(index, count, size, cfg) {
-    const boxColor = cfg.boxColor || '#DC2626';
+    const palette = Array.isArray(cfg.boxColors) ? cfg.boxColors.filter(Boolean) : [];
+    const boxColor = palette.length >= 2 ? palette[index % palette.length] : cfg.boxColor || '#DC2626';
     const ribbon = cfg.ribbonColor || '#FBBF24';
+    // v2 boxes get light shading; v1 stays flat.
+    const v2 = cfg.boxMark !== undefined || cfg.idleAnimation !== undefined || cfg.revealStyle !== undefined || palette.length >= 2;
+    const bodyFill = v2 ? `linear-gradient(180deg, ${shade(boxColor, 0.08)} 0%, ${shade(boxColor, -0.12)} 100%)` : boxColor;
+    const lidFill = v2 ? `linear-gradient(180deg, ${shade(boxColor, 0.22)} 0%, ${boxColor} 100%)` : boxColor;
     const wrap = document.createElement('div');
     wrap.style.cssText = `display:flex;flex-direction:column;align-items:center;width:${size}px;max-width:100%;transition:opacity 0.3s;`;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'tappd-giftbox';
     button.setAttribute('aria-label', `Gift box ${index + 1} of ${count}`);
-    button.style.cssText = `position:relative;width:${size}px;height:${size}px;max-width:100%;padding:0;margin:0;border:none;background:none;cursor:pointer;border-radius:8px;`;
+    button.style.cssText = `position:relative;width:${size}px;height:${size}px;max-width:100%;padding:0;margin:0;border:none;background:none;cursor:pointer;border-radius:8px;animation-delay:${(index * 0.22).toFixed(2)}s;`;
     const body = document.createElement('span');
     body.setAttribute('aria-hidden', 'true');
-    body.style.cssText = `position:absolute;left:10%;right:10%;bottom:2%;height:58%;background:${boxColor};border-radius:4px;box-shadow:inset 0 -6px 0 rgba(0,0,0,0.12);`;
+    body.style.cssText = `position:absolute;left:10%;right:10%;bottom:2%;height:58%;background:${bodyFill};border-radius:${v2 ? 6 : 4}px;box-shadow:inset 0 -6px 0 rgba(0,0,0,0.12);overflow:hidden;`;
     const bodyRibbon = document.createElement('span');
     bodyRibbon.style.cssText = `position:absolute;top:0;bottom:0;left:50%;width:16%;transform:translateX(-50%);background:${ribbon};`;
     body.appendChild(bodyRibbon);
+    const mark = cfg.boxMark === 'question' ? '?' : cfg.boxMark === 'number' ? String(index + 1) : '';
+    if (mark) {
+        const markEl = document.createElement('span');
+        markEl.textContent = mark;
+        // A round seal on the ribbon, so the mark reads on any box and ribbon color.
+        const d = Math.round(size * 0.3);
+        markEl.style.cssText = `position:absolute;top:50%;left:50%;width:${d}px;height:${d}px;margin:${-d / 2}px 0 0 ${-d / 2}px;display:flex;align-items:center;justify-content:center;box-sizing:border-box;border-radius:50%;background:${shade(boxColor, -0.28)};border:${Math.max(2, Math.round(size / 40))}px solid ${ribbon};font:800 ${Math.round(d * 0.58)}px/1 system-ui,-apple-system,sans-serif;color:${cfg.markColor || '#FFFFFF'};`;
+        body.appendChild(markEl);
+    }
     const lid = document.createElement('span');
     lid.className = 'tappd-giftbox-lid';
     lid.setAttribute('aria-hidden', 'true');
-    lid.style.cssText = `position:absolute;left:4%;right:4%;top:24%;height:18%;background:${boxColor};border-radius:4px;transform-origin:15% 100%;box-shadow:inset 0 -4px 0 rgba(0,0,0,0.18);`;
+    lid.style.cssText = `position:absolute;left:4%;right:4%;top:24%;height:18%;background:${lidFill};border-radius:${v2 ? 5 : 4}px;transform-origin:15% 100%;box-shadow:inset 0 -4px 0 rgba(0,0,0,0.18)${v2 ? ',0 3px 4px rgba(0,0,0,0.12)' : ''};`;
     const lidRibbon = document.createElement('span');
     lidRibbon.style.cssText = `position:absolute;top:0;bottom:0;left:50%;width:16%;transform:translateX(-50%);background:${ribbon};`;
     lid.appendChild(lidRibbon);
@@ -488,20 +740,69 @@ function giftBox(index, count, size, cfg) {
     button.appendChild(lid);
     const label = document.createElement('div');
     label.className = 'tappd-giftbox-label';
-    label.style.cssText = `min-height:1.4em;margin-top:6px;font-size:14px;font-weight:700;line-height:1.3;text-align:center;word-break:break-word;${cfg.revealTextColor ? `color:${cfg.revealTextColor};` : ''}`;
+    const labelColor = cfg.revealStyle === 'badge' ? '' : cfg.revealTextColor ? `color:${cfg.revealTextColor};` : '';
+    label.style.cssText = `min-height:1.4em;margin-top:6px;font-size:14px;font-weight:700;line-height:1.3;text-align:center;word-break:break-word;${cfg.revealStyle === 'badge' ? 'display:flex;justify-content:center;width:100%;' : ''}${labelColor}`;
     wrap.appendChild(button);
     wrap.appendChild(label);
     return { wrap, button, label };
 }
+/** Fills the opened box's label: plain text (v1) or a badge with the optional code line. */
+function fillGiftLabel(label, cfg, result, animate) {
+    label.textContent = '';
+    const prize = (result === null || result === void 0 ? void 0 : result.label) || '';
+    if (cfg.revealStyle !== 'badge') {
+        label.textContent = prize;
+        return;
+    }
+    if (!prize)
+        return;
+    const badge = document.createElement('div');
+    badge.className = 'tappd-giftbox-badge';
+    badge.style.flexShrink = '0';
+    if (!animate)
+        badge.style.animation = 'none';
+    badge.style.background = cfg.revealBackground || '#111827';
+    badge.style.color = cfg.revealTextColor || '#FFFFFF';
+    const text = document.createElement('span');
+    text.textContent = prize;
+    text.style.cssText = 'font-size:14px;font-weight:800;white-space:nowrap;';
+    badge.appendChild(text);
+    if (cfg.showCode && (result === null || result === void 0 ? void 0 : result.code)) {
+        const code = result.code;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('aria-label', `Copy code ${code}`);
+        btn.textContent = code;
+        btn.style.cssText = 'all:unset;white-space:nowrap;cursor:pointer;font:700 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;opacity:.85;border-bottom:1px dashed currentColor;';
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            copyToClipboard(code).then((ok) => {
+                if (!ok)
+                    return;
+                btn.textContent = 'Copied';
+                setTimeout(() => (btn.textContent = code), 2000);
+            });
+        });
+        badge.appendChild(btn);
+    }
+    label.appendChild(badge);
+}
 export function renderGiftBoxBlock(block, session) {
     var _a;
+    ensureGameStyles();
     const cfg = block.config.giftbox || {};
     const count = Math.round(clamp(cfg.count, 2, 6, 3));
     const size = clamp(cfg.size, 56, 140, 84);
     const shell = createShell('giftbox', cfg.alignment, (_a = cfg.padding) !== null && _a !== void 0 ? _a : 8);
     const row = document.createElement('div');
     const justify = cfg.alignment === 'left' ? 'flex-start' : cfg.alignment === 'right' ? 'flex-end' : 'center';
-    row.style.cssText = `display:flex;flex-wrap:wrap;gap:12px;justify-content:${justify};align-items:flex-start;`;
+    const gap = clamp(cfg.gap, 4, 40, 12);
+    row.style.cssText = `display:flex;flex-wrap:wrap;gap:${gap}px;justify-content:${justify};align-items:flex-start;`;
+    const filter = shadowFilter(cfg.shadow);
+    if (filter)
+        row.style.filter = filter;
+    if (cfg.idleAnimation && cfg.idleAnimation !== 'none')
+        row.classList.add(`tappd-giftbox-idle-${cfg.idleAnimation}`);
     shell.root.appendChild(row);
     const boxes = Array.from({ length: count }, (_, i) => giftBox(i, count, size, cfg));
     boxes.forEach((b) => row.appendChild(b.wrap));
@@ -522,10 +823,10 @@ export function renderGiftBoxBlock(block, session) {
                         lid.style.transition = 'none';
                 }
                 b.button.classList.add('tappd-open');
-                b.label.textContent = (result === null || result === void 0 ? void 0 : result.label) || '';
+                fillGiftLabel(b.label, cfg, result, animate);
                 b.button.setAttribute('aria-label', `Gift box ${i + 1}: ${(result === null || result === void 0 ? void 0 : result.label) || ''}`);
             }
-            else {
+            else if (cfg.dimOthers !== false) {
                 b.wrap.style.opacity = '0.4';
             }
         });
@@ -550,7 +851,11 @@ export function renderGiftBoxBlock(block, session) {
             .then(() => {
             session.chosenBox = index;
             open(index, true);
-            setTimeout(() => session.completeReveal(), prefersReducedMotion() ? 0 : 500);
+            setTimeout(() => {
+                session.completeReveal();
+                if (cfg.confetti && session.isWin())
+                    burstConfetti(boxes[index].wrap, cfg.confettiColors);
+            }, prefersReducedMotion() ? 0 : 500);
         })
             .catch(() => {
             busy = false;

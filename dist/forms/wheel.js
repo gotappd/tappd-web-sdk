@@ -1,3 +1,5 @@
+import { burstConfetti } from '../confetti';
+import { ensureGameStyles } from '../renderers/gameStyles';
 export const DEFAULT_WHEEL_COLORS = ['#111827', '#F3F4F6'];
 const SPIN_MS = 4500;
 const REDUCED_SPIN_MS = 600;
@@ -17,15 +19,14 @@ export function contrastText(hex) {
     const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     return lum > 0.4 ? '#111827' : '#FFFFFF';
 }
-/** Slice paths and colours in a 0..200 viewBox. */
-export function wheelSlices(labels, cfg = {}) {
+/** Slice paths and colours in a 0..200 viewBox. `r` is the slice radius (98 in v1). */
+export function wheelSlices(labels, cfg = {}, r = 98) {
     const n = labels.length;
     if (n === 0)
         return [];
     const colors = (cfg.colors && cfg.colors.length ? cfg.colors : DEFAULT_WHEEL_COLORS).filter(Boolean);
     const seg = 360 / n;
     const c = 100;
-    const r = 98;
     return labels.map((label, i) => {
         let fill = colors[i % colors.length];
         // The last slice touches the first; with 3+ colors swap in one that matches neither neighbour.
@@ -43,6 +44,54 @@ export function wheelSlices(labels, cfg = {}) {
         return { label, path, fill, textColor: auto ? contrastText(fill) : cfg.textColor, centerAngle: start + seg / 2 };
     });
 }
+function num(value, min, max, fallback) {
+    const n = Number(value);
+    if (value === undefined || value === null || value === '' || !isFinite(n))
+        return fallback;
+    return Math.max(min, Math.min(max, n));
+}
+/** Rim, hub and label positions for a config (contract: IAM_GAMES_PLAN "Game styling v2"). */
+export function wheelGeometry(cfg = {}) {
+    const hasHub = Boolean((cfg.hubText && String(cfg.hubText).trim()) || cfg.hubImage);
+    const hubR = hasHub ? 22 : 12;
+    const legacy = (cfg.rimWidth === undefined || cfg.rimWidth === null) && !cfg.rimLights;
+    if (legacy) {
+        return { legacy, sliceR: 98, rimR: 98, rimStroke: 3, hubR, labelX: 176, labelRoom: hasHub ? 176 - 100 - hubR - 4 : 60, pointerTip: 18, lights: 0 };
+    }
+    let w = num(cfg.rimWidth, 2, 14, 3);
+    if (cfg.rimLights && w < 8)
+        w = 8;
+    const sliceR = 100 - w;
+    const labelX = 100 + sliceR - 8;
+    return {
+        legacy,
+        sliceR,
+        rimR: 100 - w / 2,
+        rimStroke: w,
+        hubR,
+        labelX,
+        labelRoom: Math.min(60, labelX - 100 - hubR - 4),
+        pointerTip: w + 14,
+        lights: cfg.rimLights ? 16 : 0,
+    };
+}
+/** Spin length in ms: spinSeconds (2..10) or 4.5 s. */
+export function wheelSpinMs(cfg = {}) {
+    return Math.round(num(cfg.spinSeconds, 2, 10, SPIN_MS / 1000) * 1000);
+}
+export function shadowFilter(shadow) {
+    if (shadow === 'soft')
+        return 'drop-shadow(0 4px 12px rgba(0,0,0,0.16))';
+    if (shadow === 'lifted')
+        return 'drop-shadow(0 14px 24px rgba(0,0,0,0.28))';
+    return '';
+}
+/** Hub text: up to 6 chars, sized to fit inside the hub. */
+export function fitHubText(text, hubR) {
+    const t = String(text || '').trim().slice(0, 6);
+    const fontSize = Math.min(hubR * 0.62, (hubR * 1.6) / (0.64 * Math.max(1, t.length)));
+    return { text: t, fontSize: Math.round(fontSize * 10) / 10 };
+}
 /**
  * Rotation (degrees, clockwise) that brings slice `index` under the top pointer after
  * `turns` full turns. `jitter` (-1..1) moves the stop within the slice so it doesn't
@@ -58,9 +107,8 @@ export function targetRotation(index, count, turns = 6, jitter = 0) {
  * Labels run from the rim towards the hub. The font shrinks so the label fits between
  * the hub and the rim (about 60 units, clear of the pointer); past 6px it is cut short instead.
  */
-export function fitLabel(label, count) {
+export function fitLabel(label, count, room = 60) {
     const base = count > 8 ? 8 : count > 5 ? 9.5 : 11;
-    const room = 60;
     const perChar = 0.6; // average glyph width as a share of font size
     let text = String(label || '').trim();
     let fontSize = Math.min(base, room / (perChar * Math.max(1, text.length)));
@@ -71,6 +119,7 @@ export function fitLabel(label, count) {
     }
     return { text, fontSize: Math.round(fontSize * 10) / 10 };
 }
+let wheelSeq = 0;
 /** Wheel block: an SVG wheel with a pointer. Shows nothing when the form has no slices. */
 export function renderWheelBlock(block) {
     var _a;
@@ -80,15 +129,29 @@ export function renderWheelBlock(block) {
     container.className = 'tappd-block-wheel';
     if (!labels.length)
         return container;
+    ensureGameStyles();
+    const geo = wheelGeometry(cfg);
+    const rimColor = cfg.borderColor || '#FFFFFF';
+    const pointerColor = cfg.pointerColor || '#111827';
     const size = Math.max(160, Math.min(480, Number(cfg.size) || 280));
     container.style.textAlign = cfg.alignment || 'center';
     container.style.padding = `${Number((_a = cfg.padding) !== null && _a !== void 0 ? _a : 8)}px`;
+    container.dataset.spinMs = String(wheelSpinMs(cfg));
+    if (cfg.confetti)
+        container.dataset.confetti = '1';
+    if (Array.isArray(cfg.confettiColors))
+        container.dataset.confettiColors = JSON.stringify(cfg.confettiColors);
+    if (!geo.legacy)
+        container.dataset.highlight = '1';
     const frame = document.createElement('div');
     frame.style.position = 'relative';
     frame.style.display = 'inline-block';
     frame.style.width = `${size}px`;
     frame.style.maxWidth = '100%';
     frame.style.aspectRatio = '1 / 1';
+    const filter = shadowFilter(cfg.shadow);
+    if (filter)
+        frame.style.filter = filter;
     container.appendChild(frame);
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 200 200');
@@ -96,56 +159,123 @@ export function renderWheelBlock(block) {
     svg.setAttribute('height', '100%');
     svg.setAttribute('role', 'img');
     svg.setAttribute('aria-label', `Prize wheel: ${labels.join(', ')}`);
+    svg.style.overflow = 'visible';
     frame.appendChild(svg);
+    const uid = `tappd-wheel-${++wheelSeq}`;
+    const defs = document.createElementNS(SVG_NS, 'defs');
+    svg.appendChild(defs);
     const spinner = document.createElementNS(SVG_NS, 'g');
     spinner.setAttribute('class', 'tappd-wheel-spinner');
     spinner.style.transformOrigin = '100px 100px';
     spinner.style.transformBox = 'view-box';
     svg.appendChild(spinner);
-    const shapes = wheelSlices(labels, cfg);
+    const shapes = wheelSlices(labels, cfg, geo.sliceR);
     for (const s of shapes) {
         const path = document.createElementNS(SVG_NS, 'path');
         path.setAttribute('d', s.path);
         path.setAttribute('fill', s.fill);
-        path.setAttribute('stroke', cfg.borderColor || '#FFFFFF');
-        path.setAttribute('stroke-width', '1');
+        path.setAttribute('stroke', rimColor);
+        path.setAttribute('stroke-width', geo.legacy ? '1' : '0.75');
+        path.setAttribute('class', 'tappd-wheel-slice');
         spinner.appendChild(path);
+    }
+    for (const s of shapes) {
         // Labels run from the hub outwards along the middle of the slice.
         const text = document.createElementNS(SVG_NS, 'text');
-        const fitted = fitLabel(s.label, labels.length);
-        text.setAttribute('x', '176');
+        const fitted = fitLabel(s.label, labels.length, geo.labelRoom);
+        text.setAttribute('x', String(geo.labelX));
         text.setAttribute('y', '100');
         text.setAttribute('text-anchor', 'end');
         text.setAttribute('dominant-baseline', 'central');
         text.setAttribute('font-size', String(fitted.fontSize));
-        text.setAttribute('font-weight', '600');
+        text.setAttribute('font-weight', geo.legacy ? '600' : '700');
         text.setAttribute('font-family', 'inherit');
         text.setAttribute('fill', s.textColor);
         text.setAttribute('transform', `rotate(${(s.centerAngle - 90).toFixed(3)} 100 100)`);
         text.textContent = fitted.text;
         spinner.appendChild(text);
     }
+    if (!geo.legacy) {
+        // Soft depth: lighter centre, darker edge.
+        const grad = document.createElementNS(SVG_NS, 'radialGradient');
+        grad.setAttribute('id', `${uid}-depth`);
+        grad.innerHTML = '<stop offset="0.55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.16"/>';
+        defs.appendChild(grad);
+        const depth = document.createElementNS(SVG_NS, 'circle');
+        depth.setAttribute('cx', '100');
+        depth.setAttribute('cy', '100');
+        depth.setAttribute('r', String(geo.sliceR));
+        depth.setAttribute('fill', `url(#${uid}-depth)`);
+        depth.setAttribute('pointer-events', 'none');
+        svg.appendChild(depth);
+    }
     const rim = document.createElementNS(SVG_NS, 'circle');
     rim.setAttribute('cx', '100');
     rim.setAttribute('cy', '100');
-    rim.setAttribute('r', '98');
+    rim.setAttribute('r', String(geo.rimR));
     rim.setAttribute('fill', 'none');
-    rim.setAttribute('stroke', cfg.borderColor || '#FFFFFF');
-    rim.setAttribute('stroke-width', '3');
+    rim.setAttribute('stroke', rimColor);
+    rim.setAttribute('stroke-width', String(geo.rimStroke));
     svg.appendChild(rim);
+    if (geo.lights) {
+        const lightColor = cfg.lightColor || '#FDE68A';
+        for (let i = 0; i < geo.lights; i++) {
+            const [x, y] = polar(100, 100, geo.rimR, (360 / geo.lights) * i + 360 / geo.lights / 2);
+            const bulb = document.createElementNS(SVG_NS, 'circle');
+            bulb.setAttribute('cx', x.toFixed(2));
+            bulb.setAttribute('cy', y.toFixed(2));
+            bulb.setAttribute('r', String(Math.max(1.6, geo.rimStroke * 0.26)));
+            bulb.setAttribute('fill', lightColor);
+            bulb.setAttribute('class', `tappd-wheel-light ${i % 2 ? 'tappd-wheel-light-b' : 'tappd-wheel-light-a'}`);
+            svg.appendChild(bulb);
+        }
+    }
+    const hubFill = cfg.hubColor || rimColor;
     const hub = document.createElementNS(SVG_NS, 'circle');
     hub.setAttribute('cx', '100');
     hub.setAttribute('cy', '100');
-    hub.setAttribute('r', '12');
-    hub.setAttribute('fill', cfg.borderColor || '#FFFFFF');
-    hub.setAttribute('stroke', cfg.pointerColor || '#111827');
-    hub.setAttribute('stroke-width', '2');
+    hub.setAttribute('r', String(geo.hubR));
+    hub.setAttribute('fill', hubFill);
+    hub.setAttribute('stroke', pointerColor);
+    hub.setAttribute('stroke-width', geo.hubR > 12 ? '2.5' : '2');
     svg.appendChild(hub);
+    if (cfg.hubImage) {
+        const clip = document.createElementNS(SVG_NS, 'clipPath');
+        clip.setAttribute('id', `${uid}-hub`);
+        clip.innerHTML = `<circle cx="100" cy="100" r="${geo.hubR - 2}"/>`;
+        defs.appendChild(clip);
+        const img = document.createElementNS(SVG_NS, 'image');
+        img.setAttribute('href', String(cfg.hubImage));
+        img.setAttribute('x', String(100 - geo.hubR + 2));
+        img.setAttribute('y', String(100 - geo.hubR + 2));
+        img.setAttribute('width', String((geo.hubR - 2) * 2));
+        img.setAttribute('height', String((geo.hubR - 2) * 2));
+        img.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+        img.setAttribute('clip-path', `url(#${uid}-hub)`);
+        svg.appendChild(img);
+    }
+    else if (cfg.hubText && String(cfg.hubText).trim()) {
+        const fitted = fitHubText(cfg.hubText, geo.hubR);
+        const t = document.createElementNS(SVG_NS, 'text');
+        t.setAttribute('x', '100');
+        t.setAttribute('y', '100');
+        t.setAttribute('text-anchor', 'middle');
+        t.setAttribute('dominant-baseline', 'central');
+        t.setAttribute('font-size', String(fitted.fontSize));
+        t.setAttribute('font-weight', '800');
+        t.setAttribute('font-family', 'inherit');
+        t.setAttribute('letter-spacing', '0.04em');
+        t.setAttribute('fill', cfg.hubTextColor || pointerColor);
+        t.textContent = fitted.text;
+        svg.appendChild(t);
+    }
     const pointer = document.createElementNS(SVG_NS, 'path');
-    pointer.setAttribute('d', 'M 100 18 L 90 0 L 110 0 Z');
-    pointer.setAttribute('fill', cfg.pointerColor || '#111827');
+    pointer.setAttribute('d', geo.legacy ? 'M 100 18 L 90 0 L 110 0 Z' : `M 100 ${geo.pointerTip} L 88.5 1.5 Q 100 -3 111.5 1.5 Z`);
+    pointer.setAttribute('fill', pointerColor);
     pointer.setAttribute('stroke', '#FFFFFF');
     pointer.setAttribute('stroke-width', '1.5');
+    pointer.setAttribute('stroke-linejoin', 'round');
+    pointer.setAttribute('class', 'tappd-wheel-pointer');
     svg.appendChild(pointer);
     const live = document.createElement('span');
     live.className = 'tappd-wheel-status';
@@ -163,11 +293,22 @@ function prefersReducedMotion() {
         return false;
     }
 }
+function parseColors(raw) {
+    if (!raw)
+        return undefined;
+    try {
+        return JSON.parse(raw);
+    }
+    catch (_a) {
+        return undefined;
+    }
+}
 /**
  * Spins the first wheel inside `root` to `index` and resolves when it stops. Resolves at
- * once when there is no wheel, so callers can always await it.
+ * once when there is no wheel, so callers can always await it. `win` fires the wheel's
+ * confetti (when the block has it on) after the stop.
  */
-export function spinWheel(root, index, rand = Math.random) {
+export function spinWheel(root, index, rand = Math.random, opts = {}) {
     var _a;
     const wheel = (_a = root === null || root === void 0 ? void 0 : root.querySelector) === null || _a === void 0 ? void 0 : _a.call(root, '.tappd-block-wheel');
     const spinner = wheel === null || wheel === void 0 ? void 0 : wheel.querySelector('.tappd-wheel-spinner');
@@ -175,18 +316,26 @@ export function spinWheel(root, index, rand = Math.random) {
     if (!wheel || !spinner || !count || index < 0 || index >= count)
         return Promise.resolve();
     const reduced = prefersReducedMotion();
-    const ms = reduced ? REDUCED_SPIN_MS : SPIN_MS;
-    const deg = targetRotation(index, count, reduced ? 1 : 6, rand() * 2 - 1);
+    const ms = reduced ? REDUCED_SPIN_MS : Number(wheel.dataset.spinMs) || SPIN_MS;
+    const turns = reduced ? 1 : Math.max(3, Math.round(ms / 750));
+    const deg = targetRotation(index, count, turns, rand() * 2 - 1);
     const style = spinner.style;
     style.transition = `transform ${ms}ms cubic-bezier(0.15, 0.85, 0.2, 1)`;
+    wheel.classList.add('tappd-wheel-spinning');
     // Next frame, so the transition runs from the resting position.
     return new Promise((resolve) => {
         const done = () => {
             var _a;
+            wheel.classList.remove('tappd-wheel-spinning');
             const label = ((_a = wheel.querySelectorAll('.tappd-wheel-spinner text')[index]) === null || _a === void 0 ? void 0 : _a.textContent) || '';
             const status = wheel.querySelector('.tappd-wheel-status');
             if (status && label)
                 status.textContent = `You won ${label}`;
+            if (wheel.dataset.highlight)
+                markWinningSlice(wheel, index);
+            if (opts.win && wheel.dataset.confetti) {
+                burstConfetti(wheel.querySelector('svg') || wheel, parseColors(wheel.dataset.confettiColors));
+            }
             resolve();
         };
         requestAnimationFrame(() => {
@@ -194,6 +343,18 @@ export function spinWheel(root, index, rand = Math.random) {
             setTimeout(done, ms + 150);
         });
     });
+}
+/** v2: dims the other slices so the prize stands out once the wheel stops. */
+export function markWinningSlice(wheel, index) {
+    wheel.querySelectorAll('.tappd-wheel-spinner path').forEach((p, i) => {
+        if (i !== index)
+            p.style.opacity = '0.55';
+    });
+    wheel.querySelectorAll('.tappd-wheel-spinner text').forEach((t, i) => {
+        if (i !== index)
+            t.style.opacity = '0.55';
+    });
+    wheel.classList.add('tappd-wheel-won');
 }
 /** Copies slice labels into every wheel block of a form config (top level and inside rows). */
 export function fillWheelSlices(config, labels) {

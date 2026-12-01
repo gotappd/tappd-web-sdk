@@ -105,6 +105,11 @@ export declare class IamGameSession {
      */
     unlock(result: IamGameResult): void;
     get prizeLabels(): string[];
+    /**
+     * Whether the drawn prize counts as a win (confetti): the prize's `win` flag, or, when
+     * unset, whether the result carries a code.
+     */
+    isWin(result?: IamGameResult | null): boolean;
     /** Only the first game block of the message is wired. */
     isGameBlock(blockId: string): boolean;
     get busy(): boolean;

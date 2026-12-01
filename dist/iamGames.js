@@ -264,6 +264,18 @@ export class IamGameSession {
     get prizeLabels() {
         return (Array.isArray(this.game.prizes) ? this.game.prizes : []).map((p) => { var _a; return String((_a = p === null || p === void 0 ? void 0 : p.label) !== null && _a !== void 0 ? _a : ''); });
     }
+    /**
+     * Whether the drawn prize counts as a win (confetti): the prize's `win` flag, or, when
+     * unset, whether the result carries a code.
+     */
+    isWin(result = this.result) {
+        if (!result)
+            return false;
+        const prize = Array.isArray(this.game.prizes) ? this.game.prizes[result.prizeIndex] : undefined;
+        if (prize && typeof prize.win === 'boolean')
+            return prize.win;
+        return !!result.code;
+    }
     /** Only the first game block of the message is wired. */
     isGameBlock(blockId) {
         return !!this.location && this.location.blockId === String(blockId);

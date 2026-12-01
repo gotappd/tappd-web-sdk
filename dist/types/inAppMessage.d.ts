@@ -111,6 +111,39 @@ export interface ScratchBlockConfig {
     borderRadius?: number;
     alignment?: 'left' | 'center' | 'right';
     padding?: number;
+    /** default 'rounded' (uses borderRadius) */
+    shape?: 'rectangle' | 'rounded' | 'pill' | 'ticket' | 'circle';
+    /** Stretch to the message width, keeping the width:height ratio. */
+    fullWidth?: boolean;
+    /** default 'solid' */
+    coverStyle?: 'solid' | 'gradient' | 'foil';
+    coverColor2?: string;
+    coverPattern?: 'none' | 'dots' | 'stripes' | 'sparkle';
+    /** Emoji or short text above the cover text */
+    coverIcon?: string;
+    coverSubtext?: string;
+    /** px 12..40; default auto */
+    coverTextSize?: number;
+    /** px 0..8 */
+    borderWidth?: number;
+    borderColor?: string;
+    borderStyle?: 'solid' | 'dashed';
+    /** Background image of the prize side */
+    revealImage?: string;
+    /** px 12..48; default auto */
+    revealTextSize?: number;
+    /** Line under the prize; game tokens are filled in */
+    revealSubtext?: string;
+    /** Code chip under the prize, tap to copy */
+    showCode?: boolean;
+    brushSize?: 'small' | 'medium' | 'large';
+    /** Idle animation until the first scratch */
+    hint?: 'none' | 'shine' | 'swipe';
+    /** Burst of confetti on a winning reveal. Default false (v1). */
+    confetti?: boolean;
+    /** 1..6 hex colors; default theme palette */
+    confettiColors?: string[];
+    shadow?: 'none' | 'soft' | 'lifted';
 }
 export interface GiftBoxBlockConfig {
     /** 2..6, default 3 */
@@ -125,6 +158,24 @@ export interface GiftBoxBlockConfig {
     revealTextColor?: string;
     alignment?: 'left' | 'center' | 'right';
     padding?: number;
+    /** 2..6 colors cycled per box; overrides boxColor */
+    boxColors?: string[];
+    boxMark?: 'none' | 'question' | 'number';
+    markColor?: string;
+    idleAnimation?: 'none' | 'wiggle' | 'float' | 'pulse';
+    /** px 4..40, default 12 */
+    gap?: number;
+    revealStyle?: 'text' | 'badge';
+    /** Badge fill (revealStyle 'badge') */
+    revealBackground?: string;
+    showCode?: boolean;
+    /** Fade the boxes that weren't picked. Default true. */
+    dimOthers?: boolean;
+    /** Burst of confetti on a winning reveal. Default false (v1). */
+    confetti?: boolean;
+    /** 1..6 hex colors; default theme palette */
+    confettiColors?: string[];
+    shadow?: 'none' | 'soft' | 'lifted';
 }
 /** What the server drew. Present on `config.game.result` once the message has been played. */
 export interface IamGameResult {
@@ -137,6 +188,8 @@ export interface IamGameResult {
 export interface IamGamePrize {
     label: string;
     message?: string;
+    /** Counts as a win (confetti). Unset: a win when the result has a code. */
+    win?: boolean;
 }
 /** Delivered shape of `config.game`. */
 export interface IamGameConfig {
