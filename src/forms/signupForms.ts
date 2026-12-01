@@ -403,7 +403,7 @@ export class SignupForms {
         } else if (result.wheelIndex != null) {
           // Let the wheel land on the server's prize before showing the result page.
           this.setSubmitting(true);
-          await spinWheel(o.element?.closest('.tappd-message-overlay') || o.element, Number(result.wheelIndex));
+          await spinWheel(o.element?.closest('.tappd-message-overlay') || o.element, Number(result.wheelIndex), Math.random, { win: !!result.code });
           if (this.open !== o) return;
         }
       }
