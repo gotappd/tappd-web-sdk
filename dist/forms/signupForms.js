@@ -20,6 +20,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 import { renderMessage } from '../renderers/messageRenderer';
 import { collectFormFields, fillPlaceholders, isEligible, pickVariant, isMobileViewport, pageStep, readSubmission, } from './rules';
 import { TriggerEngine } from './triggers';
+import { storageGet, storageSet } from './storage';
 import { fillWheelSlices, spinWheel } from './wheel';
 import { IamGameSession, findGameBlock } from '../iamGames';
 const HISTORY_KEY = '_tappd_forms';
@@ -71,20 +72,6 @@ function scratchPlaceholdersToGameTokens(config) {
         return v;
     };
     return walk(config);
-}
-function storageGet(store, key) {
-    try {
-        return store ? store.getItem(key) : null;
-    }
-    catch (_a) {
-        return null;
-    }
-}
-function storageSet(store, key, value) {
-    try {
-        store === null || store === void 0 ? void 0 : store.setItem(key, value);
-    }
-    catch ( /* private mode */_a) { /* private mode */ }
 }
 function removeRendered(el, immediate = false) {
     if (!el)

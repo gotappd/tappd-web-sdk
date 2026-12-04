@@ -19,6 +19,9 @@ import {
 } from './attributionStore';
 import { sortInAppMessagesByPriority } from './iamDisplayPriority';
 import { SignupForms } from './forms/signupForms';
+import { FloatingPopups } from './popups/floatingPopups';
+import { readPreviewToken, isInlineEligible, withView } from './popups/rules';
+import { PopupBrowserState, hintsOf } from './popups/browserState';
 export interface TappdConfig {
   appId: string; // Required: App ID from dashboard
   apiUrl?: string; // Optional: Custom API URL
@@ -37,6 +40,11 @@ export interface TappdConfig {
   messageFetchDedupeMs?: number;
   /** Show signup forms (popups) set up in the dashboard (default: true). */
   enableSignupForms?: boolean;
+  /**
+   * Show banners set up as floating popups (centre, corner or top bar) on their own, without a
+   * getBanners() call (default: true). Inline banners still need getBanners(selector).
+   */
+  enableFloatingPopups?: boolean;
   /**
    * Same-origin URL of the push service worker (default '/sw.js'). On Shopify the
    * Tappd embed passes '/apps/tappd/sw.js' (served through the app proxy).
@@ -167,6 +175,9 @@ export class TappdSDK {
   private renderedBanners: Map<string, { displayId: string; element: HTMLElement }> = new Map();
   private signupForms: SignupForms | null = null;
   private enableSignupForms: boolean;
+  private floatingPopups: FloatingPopups | null = null;
+  private popupState: PopupBrowserState | null = null;
+  private enableFloatingPopups: boolean;
   private requireConsent: boolean;
   private consentState: ConsentState = 'pending';
   /** True while the SDK may track (consent allows it and start() has run). */
@@ -202,6 +213,7 @@ export class TappdSDK {
     this.serviceWorkerScope = config.serviceWorkerScope;
     this.autoPromptPush = config.autoPromptPush !== false;
     this.enableSignupForms = config.enableSignupForms !== false;
+    this.enableFloatingPopups = config.enableFloatingPopups !== false;
     this.requireConsent = config.requireConsent === true;
     this.consentState = this.readStoredConsent();
     // Assigned in start(); empty until the visitor may be tracked
@@ -218,6 +230,17 @@ export class TappdSDK {
     }
 
     this.log('[Tappd SDK] Initialized with App ID:', this.appId.substring(0, 15) + '...');
+
+    // ?tappd_preview=<token> from the banner editor: show that banner now. Works before consent
+    // too, since a preview stores nothing and tracks nothing.
+    if (typeof window !== 'undefined' && this.enableFloatingPopups) {
+      const token = readPreviewToken(window.location.search);
+      if (token) {
+        const run = () => this.getFloatingPopups().preview(token);
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run, { once: true });
+        else run();
+      }
+    }
 
     // Expose closeIAM, nextPage, previousPage globally for href support
     if (typeof window !== 'undefined') {
@@ -256,6 +279,7 @@ export class TappdSDK {
     if (this.listenersInstalled) {
       // Consent was revoked and granted again: listeners are still installed, so resume.
       if (this.autoTrack) this.trackPageView();
+      this.floatingPopups?.start();
       if (this.enableInAppMessages && this.autoDisplayMessages) {
         this.isUserActive = true;
         this.lastActivityTime = Date.now();
@@ -281,6 +305,10 @@ export class TappdSDK {
 
     if (this.enableSignupForms && typeof window !== 'undefined') {
       this.initializeSignupForms();
+    }
+
+    if (this.enableFloatingPopups && typeof window !== 'undefined') {
+      this.initializeFloatingPopups();
     }
 
     // Attribution: flush offline queue when back online / on init
@@ -371,6 +399,7 @@ export class TappdSDK {
 
   private stopTracking(): void {
     this.running = false;
+    this.floatingPopups?.stop();
     this.stopMessagePolling();
     this.hidePermissionPrompt();
     this.session = null;
@@ -1126,6 +1155,7 @@ export class TappdSDK {
     // Not held for replay: start() records the current page when consent arrives
     if (!this.running) return;
     this.signupForms?.onPageView();
+    this.floatingPopups?.onPageView();
     try {
       // End previous page tracking if exists
       if (this.pageTracker) {
@@ -2468,6 +2498,51 @@ export class TappdSDK {
     }
   }
 
+  /** Visit marker and banner history in this browser (shared by inline and floating banners). */
+  private getPopupState(): PopupBrowserState {
+    if (!this.popupState) {
+      this.popupState = new PopupBrowserState(() => this.anonymousId, this.sessionTimeout * 60 * 1000);
+    }
+    return this.popupState;
+  }
+
+  /** Floating popups (centre / corner / top bar banners), created on first use. */
+  private getFloatingPopups(): FloatingPopups {
+    if (this.floatingPopups) return this.floatingPopups;
+    this.floatingPopups = new FloatingPopups({
+      appId: this.appId,
+      apiUrl: this.apiUrl,
+      state: this.getPopupState(),
+      getUserId: () => this.currentUserId || this.anonymousId,
+      getExternalId: () => this.getExternalId(),
+      isSlotFree: () => !this.activeMessageId,
+      claimSlot: (id: string) => {
+        this.activeMessageId = id;
+      },
+      releaseSlot: (id: string) => {
+        if (this.activeMessageId === id) this.activeMessageId = null;
+      },
+      buildContent: (banner, variant, opts) => this.buildBannerContent(banner, variant, opts),
+      trackDisplay: (bannerId, variantId, selector) => this.trackBannerDisplay(bannerId, variantId, selector),
+      trackClick: (bannerId, displayId) => this.trackBannerClick(bannerId, displayId),
+      trackDismiss: (bannerId, displayId) => this.trackBannerDismiss(bannerId, displayId),
+      log: (...args: any[]) => this.log(...args),
+    });
+    return this.floatingPopups;
+  }
+
+  /** Like signup forms, floating popups start once the page has settled. */
+  private initializeFloatingPopups(): void {
+    const popups = this.getFloatingPopups();
+    const start = () => {
+      if (this.running) popups.start();
+    };
+    const idle = (window as any).requestIdleCallback as ((cb: () => void, opts?: any) => void) | undefined;
+    const schedule = () => (idle ? idle(start, { timeout: 2000 }) : setTimeout(start, 500));
+    if (document.readyState === 'complete') schedule();
+    else window.addEventListener('load', schedule, { once: true });
+  }
+
   /**
    * Get email (if user is identified)
    */
@@ -3589,8 +3664,9 @@ export class TappdSDK {
     if (!this.running) return [];
 
     try {
-      // Fetch banners from API
-      const banners = await this.fetchBannersFromAPI(selector);
+      // Fetch banners from API, then apply the page rules / visitor type / browser history
+      // hints the api-sdk sends (banners without hints pass, as before)
+      const banners = this.filterInlineBanners(await this.fetchBannersFromAPI(selector));
 
       if (autoRender) {
         // Auto-render banners
@@ -3604,6 +3680,33 @@ export class TappdSDK {
       this.log('[Tappd SDK] Get banners error:', error);
       throw error;
     }
+  }
+
+  /** Client-side checks for inline banners: page rules, new / returning, oncePerVisitor / stopAfterClick. */
+  private filterInlineBanners(list: any[]): any[] {
+    if (typeof window === 'undefined' || !Array.isArray(list)) return list;
+    const needsCheck = (raw: any) => {
+      const h = hintsOf(raw);
+      return Boolean(h.targeting?.urlRules?.length || (h.targeting?.visitors && h.targeting.visitors !== 'all')
+        || h.frequency?.oncePerVisitor || h.frequency?.stopAfterClick);
+    };
+    if (!list.some(needsCheck)) return list;
+    const state = this.getPopupState();
+    const visit = state.currentVisit();
+    const history = state.history();
+    return list.filter((raw) => !needsCheck(raw) || isInlineEligible(String(raw?.banner?._id || ''), hintsOf(raw), {
+      url: window.location.href,
+      isNewVisitor: visit.isNew,
+      history,
+    }));
+  }
+
+  /** Remembers an inline banner view / click for oncePerVisitor and stopAfterClick. */
+  private rememberInlineBanner(raw: any, what: 'view' | 'click'): void {
+    const f = hintsOf(raw).frequency;
+    const id = raw?.banner?._id ? String(raw.banner._id) : '';
+    if (!id || typeof window === 'undefined' || !(f?.oncePerVisitor || f?.stopAfterClick)) return;
+    this.getPopupState().updateHistory(id, (h) => (what === 'view' ? withView(h, Date.now()) : { ...(h || {}), clickedAt: Date.now() }));
   }
 
   /**
@@ -3677,14 +3780,93 @@ export class TappdSDK {
       return;
     }
 
+    // Create banner element (shared with floating popups)
+    const config = variant.config || {};
+    const built = this.buildBannerContent(banner, variant, {
+      onCta: async (cta: any) => {
+        this.rememberInlineBanner(bannerData, 'click');
+        const stored = this.renderedBanners.get(banner._id);
+        if (stored) {
+          await this.trackBannerClick(banner._id, stored.displayId);
+        }
+        if (cta.action === 'link' && cta.link) {
+          window.location.href = cta.link;
+        } else if (cta.action === 'close') {
+          await this.dismissBannerElement(banner._id);
+        }
+      },
+      onClose: config.dismissible && config.closeButton !== false
+        ? () => { this.dismissBannerElement(banner._id); }
+        : null,
+      closeLabel: 'Dismiss',
+    });
+    const bannerEl = built.element;
+    bannerEl.id = `tappd-banner-${banner._id}`;
+    const applyResponsive = built.applyResponsive;
+    // Add animation
+    const animation = config.animation || 'fade';
+    if (animation === 'fade') {
+      bannerEl.style.opacity = '0';
+      bannerEl.style.transition = 'opacity 0.3s ease-out';
+      setTimeout(() => {
+        bannerEl.style.opacity = '1';
+      }, 10);
+    } else if (animation === 'slide') {
+      bannerEl.style.transform = 'translateY(-100%)';
+      bannerEl.style.transition = 'transform 0.3s ease-out';
+      setTimeout(() => {
+        bannerEl.style.transform = 'translateY(0)';
+      }, 10);
+    }
+
+    // Append to container
+    targetElement.appendChild(bannerEl);
+
+    if (applyResponsive) {
+      const run = applyResponsive;
+      run();
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(() => {
+          if (!bannerEl.isConnected) return ro.disconnect();
+          run();
+        });
+        ro.observe(bannerEl);
+      }
+    }
+
+    // Track display and store displayId
+    this.rememberInlineBanner(bannerData, 'view');
+    const displayId = await this.trackBannerDisplay(banner._id, variant._id, selector);
+    this.renderedBanners.set(banner._id, { displayId, element: bannerEl });
+
+    // Auto-hide if configured
+    if (config.autoHide && config.autoHideDelay) {
+      setTimeout(() => {
+        this.dismissBannerElement(banner._id);
+      }, config.autoHideDelay);
+    }
+  }
+
+  /**
+   * Builds a banner's content (text, image, CTA and optional close button) from its variant.
+   * Shared by inline banners and floating popups so both look the same.
+   */
+  private buildBannerContent(
+    banner: any,
+    variant: any,
+    opts: {
+      onCta: (cta: any) => void;
+      /** Close button handler; no close button when null. */
+      onClose: (() => void) | null;
+      closeLabel?: string;
+    }
+  ): { element: HTMLElement; titleEl: HTMLElement | null; applyResponsive: (() => void) | null } {
     // Create banner element
     const bannerEl = document.createElement('div');
-    bannerEl.id = `tappd-banner-${banner._id}`;
     bannerEl.className = 'tappd-banner';
 
     const design = variant.design || {};
     const content = variant.content || {};
-    const config = variant.config || {};
     const fontSize = design.fontSize || '16px';
     const padding = design.padding || '16px';
     // Layouts: horizontal (bar, the default), vertical (stacked), split (image fills one side),
@@ -3706,10 +3888,13 @@ export class TappdSDK {
     bannerEl.style.overflow = layout === 'horizontal' ? '' : 'hidden';
 
     // Text block
+    let titleEl: HTMLElement | null = null;
     const textContainer = document.createElement('div');
     if (content.title) {
       const title = document.createElement('h3');
+      title.id = `tappd-banner-title-${banner._id}`;
       title.textContent = content.title;
+      titleEl = title;
       title.style.margin = '0 0 8px 0';
       title.style.fontSize = layout === 'horizontal' ? fontSize : `calc(${fontSize} * 1.25)`;
       title.style.fontWeight = 'bold';
@@ -3734,16 +3919,8 @@ export class TappdSDK {
       ctaButton.style.borderRadius = '4px';
       ctaButton.style.cursor = 'pointer';
       ctaButton.style.fontSize = fontSize;
-      ctaButton.addEventListener('click', async () => {
-        const stored = this.renderedBanners.get(banner._id);
-        if (stored) {
-          await this.trackBannerClick(banner._id, stored.displayId);
-        }
-        if (content.cta.action === 'link' && content.cta.link) {
-          window.location.href = content.cta.link;
-        } else if (content.cta.action === 'close') {
-          await this.dismissBannerElement(banner._id);
-        }
+      ctaButton.addEventListener('click', () => {
+        opts.onCta(content.cta);
       });
     }
 
@@ -3884,7 +4061,8 @@ export class TappdSDK {
     }
 
     // Add close button if dismissible
-    if (config.dismissible && config.closeButton !== false) {
+    if (opts.onClose) {
+      const onClose = opts.onClose;
       const closeButton = document.createElement('button');
       closeButton.innerHTML = '×';
       closeButton.style.background = 'none';
@@ -3902,56 +4080,17 @@ export class TappdSDK {
         closeButton.style.lineHeight = '1';
         closeButton.style.zIndex = '1';
       }
-      closeButton.setAttribute('aria-label', 'Dismiss');
+      closeButton.type = 'button';
+      closeButton.setAttribute('aria-label', opts.closeLabel || 'Dismiss');
 
-      closeButton.addEventListener('click', async () => {
-        await this.dismissBannerElement(banner._id);
+      closeButton.addEventListener('click', () => {
+        onClose();
       });
 
       bannerEl.appendChild(closeButton);
     }
 
-    // Add animation
-    const animation = config.animation || 'fade';
-    if (animation === 'fade') {
-      bannerEl.style.opacity = '0';
-      bannerEl.style.transition = 'opacity 0.3s ease-out';
-      setTimeout(() => {
-        bannerEl.style.opacity = '1';
-      }, 10);
-    } else if (animation === 'slide') {
-      bannerEl.style.transform = 'translateY(-100%)';
-      bannerEl.style.transition = 'transform 0.3s ease-out';
-      setTimeout(() => {
-        bannerEl.style.transform = 'translateY(0)';
-      }, 10);
-    }
-
-    // Append to container
-    targetElement.appendChild(bannerEl);
-
-    if (applyResponsive) {
-      const run = applyResponsive;
-      run();
-      if (typeof ResizeObserver !== 'undefined') {
-        const ro = new ResizeObserver(() => {
-          if (!bannerEl.isConnected) return ro.disconnect();
-          run();
-        });
-        ro.observe(bannerEl);
-      }
-    }
-
-    // Track display and store displayId
-    const displayId = await this.trackBannerDisplay(banner._id, variant._id, selector);
-    this.renderedBanners.set(banner._id, { displayId, element: bannerEl });
-
-    // Auto-hide if configured
-    if (config.autoHide && config.autoHideDelay) {
-      setTimeout(() => {
-        this.dismissBannerElement(banner._id);
-      }, config.autoHideDelay);
-    }
+    return { element: bannerEl, titleEl, applyResponsive };
   }
 
   /**

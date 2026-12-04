@@ -1,6 +1,6 @@
 {
   "name": "@tappd/web-sdk",
-  "version": "1.0.24",
+  "version": "1.0.25",
   "description": "Tappd Web SDK for customer data collection and content delivery",
   "main": "dist/index.js",
   "browser": "dist/tappd-sdk.min.js",
@@ -16,6 +16,7 @@
     "build:umd": "webpack --mode production",
     "build:cdn": "node scripts/build-cdn.js",
     "dev": "tsc --watch",
+    "test": "node scripts/test.js",
     "version:patch": "npm version patch --no-git-tag-version",
     "build:patch": "npm run version:patch && npm run build",
     "prepublishOnly": "npm run build"

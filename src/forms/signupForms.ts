@@ -22,6 +22,7 @@ import {
   type PublicSignupForm,
 } from './rules';
 import { TriggerEngine } from './triggers';
+import { storageGet, storageSet } from './storage';
 import { fillWheelSlices, spinWheel } from './wheel';
 import { IamGameSession, findGameBlock } from '../iamGames';
 
@@ -102,13 +103,6 @@ interface OpenForm {
   busy: boolean;
   /** Scratch / gift box state (not used for the wheel, which keeps its own spin path). */
   game?: IamGameSession;
-}
-
-function storageGet(store: Storage | undefined, key: string): string | null {
-  try { return store ? store.getItem(key) : null; } catch { return null; }
-}
-function storageSet(store: Storage | undefined, key: string, value: string): void {
-  try { store?.setItem(key, value); } catch { /* private mode */ }
 }
 
 function removeRendered(el: HTMLElement | null, immediate = false): void {

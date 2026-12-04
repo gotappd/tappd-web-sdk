@@ -22,6 +22,11 @@ export interface TappdConfig {
     /** Show signup forms (popups) set up in the dashboard (default: true). */
     enableSignupForms?: boolean;
     /**
+     * Show banners set up as floating popups (centre, corner or top bar) on their own, without a
+     * getBanners() call (default: true). Inline banners still need getBanners(selector).
+     */
+    enableFloatingPopups?: boolean;
+    /**
      * Same-origin URL of the push service worker (default '/sw.js'). On Shopify the
      * Tappd embed passes '/apps/tappd/sw.js' (served through the app proxy).
      */
@@ -140,6 +145,9 @@ export declare class TappdSDK {
     private renderedBanners;
     private signupForms;
     private enableSignupForms;
+    private floatingPopups;
+    private popupState;
+    private enableFloatingPopups;
     private requireConsent;
     private consentState;
     /** True while the SDK may track (consent allows it and start() has run). */
@@ -453,6 +461,12 @@ export declare class TappdSDK {
      * has settled so they never compete with the site's own loading.
      */
     private initializeSignupForms;
+    /** Visit marker and banner history in this browser (shared by inline and floating banners). */
+    private getPopupState;
+    /** Floating popups (centre / corner / top bar banners), created on first use. */
+    private getFloatingPopups;
+    /** Like signup forms, floating popups start once the page has settled. */
+    private initializeFloatingPopups;
     /**
      * Get email (if user is identified)
      */
@@ -644,6 +658,10 @@ export declare class TappdSDK {
     getBanners(selector: string, options?: {
         autoRender?: boolean;
     }): Promise<any[]>;
+    /** Client-side checks for inline banners: page rules, new / returning, oncePerVisitor / stopAfterClick. */
+    private filterInlineBanners;
+    /** Remembers an inline banner view / click for oncePerVisitor and stopAfterClick. */
+    private rememberInlineBanner;
     /**
      * Fetch banners from API
      */
@@ -652,6 +670,11 @@ export declare class TappdSDK {
      * Render a banner in the DOM
      */
     private renderBanner;
+    /**
+     * Builds a banner's content (text, image, CTA and optional close button) from its variant.
+     * Shared by inline banners and floating popups so both look the same.
+     */
+    private buildBannerContent;
     /**
      * Dismiss banner element
      */
