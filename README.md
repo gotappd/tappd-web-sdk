@@ -168,6 +168,35 @@ await tappd.track('user.signup', {
 | `enableAutoCapture` | boolean | `false` | Auto-capture clicks/forms |
 | `debug` | boolean | `false` | Enable debug logging |
 | `requireConsent` | boolean | `false` | Wait for `setConsent(true)` before tracking (see [Consent](#consent-gdpr--ccpa)) |
+| `autoMountForms` | boolean | `true` | Draw signup forms in `data-tappd-form` placeholders (see [Inline signup forms](#inline-signup-forms)) |
+
+## Inline signup forms
+
+A published signup form can sit inside your page instead of opening as a popup. Put a
+placeholder where it should appear, on any page that runs the SDK with the form's app:
+
+```html
+<div data-tappd-form="FORM_ID"></div>
+```
+
+The dashboard's form editor shows the snippet with the form's id under **Get embed code**.
+Placeholders are filled when the page loads and whenever one is added later (SPAs, CMS blocks).
+Anything inside the placeholder (a fallback link, for example) stays until the form is drawn.
+From code:
+
+```javascript
+await tappd.forms.mount(document.querySelector('#footer-signup'), 'FORM_ID'); // true when shown
+tappd.forms.unmount('#footer-signup'); // puts back what the element held
+```
+
+Inline forms use the form's design, sign-up steps, double opt-in and prize games, without the
+overlay or close button, and fill their container up to the design's width. The popup's
+triggers, page rules and "how often" settings don't apply, and an inline form never counts
+as a popup view; a sign-up through it does, so the popup stops showing to that visitor.
+With `requireConsent`, inline forms appear once `setConsent(true)` is called, and
+`setConsent(false)` takes them off the page. A form that isn't published (or belongs to
+another app) leaves the placeholder as it is, with `data-tappd-form-state="unavailable"`.
+Needs SDK 1.0.26 or later.
 
 ## Consent (GDPR / CCPA)
 

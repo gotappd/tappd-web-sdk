@@ -19,6 +19,7 @@ import {
 } from './attributionStore';
 import { sortInAppMessagesByPriority } from './iamDisplayPriority';
 import { SignupForms } from './forms/signupForms';
+import { InlineForms } from './forms/inlineForms';
 import { FloatingPopups } from './popups/floatingPopups';
 import { readPreviewToken, isInlineEligible, withView } from './popups/rules';
 import { PopupBrowserState, hintsOf } from './popups/browserState';
@@ -40,6 +41,12 @@ export interface TappdConfig {
   messageFetchDedupeMs?: number;
   /** Show signup forms (popups) set up in the dashboard (default: true). */
   enableSignupForms?: boolean;
+  /**
+   * Draw published signup forms inside <div data-tappd-form="FORM_ID"></div> placeholders,
+   * on load and whenever one is added to the page (default: true). forms.mount() works
+   * either way.
+   */
+  autoMountForms?: boolean;
   /**
    * Show banners set up as floating popups (centre, corner or top bar) on their own, without a
    * getBanners() call (default: true). Inline banners still need getBanners(selector).
@@ -65,6 +72,21 @@ export interface TappdConfig {
    * Without it, setConsent(false) still works as an opt-out.
    */
   requireConsent?: boolean;
+}
+
+/** Inline signup forms (tappd.forms). */
+export interface TappdForms {
+  /**
+   * Draw a published signup form inside an element (or a CSS selector), in the page flow.
+   * The id defaults to the element's data-tappd-form attribute. Resolves true once the form
+   * is on the page; false if it isn't available, or while consent is pending (it is then
+   * mounted once consent is given).
+   */
+  mount(target: Element | string, formId?: string): Promise<boolean>;
+  /** Remove an inline form and put back the element's own content. */
+  unmount(target: Element | string): void;
+  /** Mount every data-tappd-form placeholder under an element (default: the whole page). */
+  scan(root?: ParentNode): void;
 }
 
 /** Tracking consent: 'pending' until setConsent() is called (or a choice was stored earlier). */
@@ -175,6 +197,9 @@ export class TappdSDK {
   private renderedBanners: Map<string, { displayId: string; element: HTMLElement }> = new Map();
   private signupForms: SignupForms | null = null;
   private enableSignupForms: boolean;
+  private inlineForms: InlineForms;
+  /** Inline signup forms: <div data-tappd-form="FORM_ID"> placeholders and forms.mount(). */
+  readonly forms: TappdForms;
   private floatingPopups: FloatingPopups | null = null;
   private popupState: PopupBrowserState | null = null;
   private enableFloatingPopups: boolean;
@@ -213,6 +238,26 @@ export class TappdSDK {
     this.serviceWorkerScope = config.serviceWorkerScope;
     this.autoPromptPush = config.autoPromptPush !== false;
     this.enableSignupForms = config.enableSignupForms !== false;
+    this.inlineForms = new InlineForms({
+      appId: this.appId,
+      apiUrl: this.apiUrl,
+      getAnonymousId: () => this.anonymousId,
+      identify: (externalId: string, email: string) => this.identify({ external_id: externalId, email }),
+      rememberEmail: (email: string) => {
+        try {
+          localStorage.setItem('_tappd_email', email);
+        } catch {
+          /* private mode */
+        }
+      },
+      ensureStyles: () => this.injectStyles(),
+      log: (...args: any[]) => this.log(...args),
+    }, { autoMount: config.autoMountForms !== false });
+    this.forms = {
+      mount: (target, formId) => this.inlineForms.mount(target, formId),
+      unmount: (target) => this.inlineForms.unmount(target),
+      scan: (root) => this.inlineForms.scan(root),
+    };
     this.enableFloatingPopups = config.enableFloatingPopups !== false;
     this.requireConsent = config.requireConsent === true;
     this.consentState = this.readStoredConsent();
@@ -260,6 +305,12 @@ export class TappdSDK {
             return globalSDKInstance.previousPage(messageId);
           }
         },
+        forms: {
+          mount: (target: Element | string, formId?: string) =>
+            globalSDKInstance ? globalSDKInstance.forms.mount(target, formId) : Promise.resolve(false),
+          unmount: (target: Element | string) => globalSDKInstance?.forms.unmount(target),
+          scan: (root?: ParentNode) => globalSDKInstance?.forms.scan(root),
+        },
       };
     }
   }
@@ -280,6 +331,7 @@ export class TappdSDK {
       // Consent was revoked and granted again: listeners are still installed, so resume.
       if (this.autoTrack) this.trackPageView();
       this.floatingPopups?.start();
+      if (typeof window !== 'undefined') this.inlineForms.start();
       if (this.enableInAppMessages && this.autoDisplayMessages) {
         this.isUserActive = true;
         this.lastActivityTime = Date.now();
@@ -309,6 +361,11 @@ export class TappdSDK {
 
     if (this.enableFloatingPopups && typeof window !== 'undefined') {
       this.initializeFloatingPopups();
+    }
+
+    // Inline forms are page content, so they start as soon as the DOM is ready.
+    if (typeof window !== 'undefined') {
+      this.inlineForms.start();
     }
 
     // Attribution: flush offline queue when back online / on init
@@ -400,6 +457,7 @@ export class TappdSDK {
   private stopTracking(): void {
     this.running = false;
     this.floatingPopups?.stop();
+    this.inlineForms.stop();
     this.stopMessagePolling();
     this.hidePermissionPrompt();
     this.session = null;
