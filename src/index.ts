@@ -22,6 +22,7 @@ import { SignupForms } from './forms/signupForms';
 import { FloatingPopups } from './popups/floatingPopups';
 import { readPreviewToken, isInlineEligible, withView } from './popups/rules';
 import { PopupBrowserState, hintsOf } from './popups/browserState';
+import { TappdInbox } from './inbox/inbox';
 export interface TappdConfig {
   appId: string; // Required: App ID from dashboard
   apiUrl?: string; // Optional: Custom API URL
@@ -187,6 +188,8 @@ export class TappdSDK {
   /** identify/track calls made while consent is pending; replayed on grant. */
   private pendingCalls: Array<() => void> = [];
   private static readonly CONSENT_KEY = '_tappd_consent';
+  /** Content card inbox (src/inbox), created on first use of `inbox`. */
+  private inboxClient: TappdInbox | null = null;
   private static readonly MAX_PENDING_CALLS = 50;
 
   constructor(config: TappdConfig) {
@@ -379,11 +382,13 @@ export class TappdSDK {
         }
       });
       this.log('[Tappd SDK] Consent granted');
+      this.inboxClient?.identityChanged();
       return;
     }
 
     this.pendingCalls = [];
     this.stopTracking();
+    this.inboxClient?.identityChanged();
     this.log('[Tappd SDK] Consent denied — tracking stopped and local data cleared');
   }
 
@@ -858,6 +863,7 @@ export class TappdSDK {
       }
 
       this.log('[Tappd SDK] Customer identified:', attributes.external_id);
+      this.inboxClient?.identityChanged();
 
       // Move an anonymous push subscription onto the identified customer
       this.syncPushSubscription().catch(() => {});
@@ -1271,7 +1277,32 @@ export class TappdSDK {
       // localStorage not available
     }
     
+    this.inboxClient?.identityChanged();
     this.log('[Tappd SDK] Reset');
+  }
+
+  /**
+   * Content card inbox: tappd.inbox.list(), .unreadCount(), .markRead(id), .markClicked(id),
+   * .dismiss(id), .onChange(cb), and .showUI() for a ready-made bell and panel.
+   * See src/inbox/inbox.ts.
+   */
+  get inbox(): TappdInbox {
+    if (!this.inboxClient) {
+      this.inboxClient = new TappdInbox({
+        appId: this.appId,
+        apiUrl: this.apiUrl,
+        getIdentity: () => {
+          if (!this.running || !this.anonymousId) return null;
+          const identity: Record<string, string> = { anonymousId: this.anonymousId };
+          const externalId = this.getExternalId();
+          if (externalId) identity.external_id = externalId;
+          if (this.currentUserId && this.currentUserId !== this.anonymousId) identity.userId = this.currentUserId;
+          return identity;
+        },
+        log: (...args: any[]) => this.log(...args),
+      });
+    }
+    return this.inboxClient;
   }
 
   /**

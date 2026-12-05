@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 
 const pkgRoot = path.resolve(__dirname, '..');
-const sources = ['src/forms/rules.ts', 'src/popups/rules.ts'];
+const sources = ['src/forms/rules.ts', 'src/popups/rules.ts', 'src/inbox/model.ts', 'src/inbox/inbox.ts'];
 const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tappd-web-sdk-test-'));
 
 let code = 0;

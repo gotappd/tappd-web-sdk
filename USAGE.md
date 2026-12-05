@@ -186,6 +186,29 @@ function MyPage() {
 
 ---
 
+## Content card inbox
+
+Journeys can put content cards in a customer's inbox. Read them with `tappd.inbox`, or turn on
+the ready-made bell and panel with one call. Cards work for identified customers (after
+`identify`) and for visitors who haven't identified yet. Nothing loads until tracking consent
+allows it.
+
+```javascript
+// Ready-made inbox: a floating bell (or put it in your header with `container`)
+tappd.inbox.showUI({ container: '#site-header-actions', title: 'Inbox' });
+
+// Or build your own
+const { cards, hasMore, unreadCount } = await tappd.inbox.list({ page: 1, limit: 20 });
+const count = await tappd.inbox.unreadCount();
+await tappd.inbox.markRead(cards[0].id);    // or an array of ids
+await tappd.inbox.markClicked(cards[0].id); // when the card or its button is tapped
+await tappd.inbox.dismiss(cards[0].id);
+const off = tappd.inbox.onChange(({ cards, unreadCount }) => render(cards, unreadCount));
+```
+
+Each card has `id`, `title`, `body`, `imageUrl`, `altText`, `buttonText`, `linkUrl`, `pinned`,
+`read`, `clicked`, `createdAt` and `expiresAt`. Pinned cards come first, then the newest.
+
 ## Choosing Between CDN and NPM
 
 ### Use CDN (`tappd-sdk.min.js`) if:
