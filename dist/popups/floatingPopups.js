@@ -165,8 +165,11 @@ export class FloatingPopups {
                 method: 'GET',
                 headers: { 'Content-Type': 'application/json', 'X-App-Id': this.host.appId },
             });
-            if (!res.ok)
+            if (!res.ok) {
+                // Back off like an empty answer, so a failing or older api-sdk isn't asked on every page view.
+                storageSet(window.sessionStorage, EMPTY_CACHE_KEY, JSON.stringify({ key: cacheKey, at: Date.now() }));
                 throw new Error(`Failed to fetch floating banners: ${res.status}`);
+            }
             const body = yield res.json();
             // Older api-sdk versions ignore mode=floating; keep only floating banners either way.
             const items = toItems((_a = body === null || body === void 0 ? void 0 : body.data) === null || _a === void 0 ? void 0 : _a.banners).filter((i) => floatingPosition(i.hints.display));

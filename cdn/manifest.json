@@ -1,12 +1,12 @@
 {
   "name": "@tappd/web-sdk",
   "version": "1.0.25",
-  "builtAt": "2026-12-04T20:49:19.892Z",
+  "builtAt": "2026-12-05T01:50:47.619Z",
   "cdnBase": "https://cdn.tappd.io",
   "files": {
     "tappd-sdk.min.js": {
-      "bytes": 189335,
-      "integrity": "sha384-blW4uljdXGR7kwogokubwuiRaju4BYDcdriDVdlBd+65shUPLfiwqJU/HG5WDyYJ",
+      "bytes": 189402,
+      "integrity": "sha384-qArx/9jQA/xnH0xzJy8mzLD1SI2LG0kv7zpO1GNfyQqG7lloa2QZoxHxZakxMwPT",
       "urls": {
         "latest": "https://cdn.tappd.io/web-sdk/v1/tappd-sdk.min.js",
         "versioned": "https://cdn.tappd.io/web-sdk/1.0.25/tappd-sdk.min.js"
@@ -21,7 +21,7 @@
     }
   },
   "usage": {
-    "script": "<script src=\"https://cdn.tappd.io/web-sdk/v1/tappd-sdk.min.js\" integrity=\"sha384-blW4uljdXGR7kwogokubwuiRaju4BYDcdriDVdlBd+65shUPLfiwqJU/HG5WDyYJ\" crossorigin=\"anonymous\"></script>",
+    "script": "<script src=\"https://cdn.tappd.io/web-sdk/v1/tappd-sdk.min.js\" integrity=\"sha384-qArx/9jQA/xnH0xzJy8mzLD1SI2LG0kv7zpO1GNfyQqG7lloa2QZoxHxZakxMwPT\" crossorigin=\"anonymous\"></script>",
     "init": "const tappd = new TappdSDK.TappdSDK({ appId: 'YOUR_APP_ID', apiUrl: 'https://sdk.tappd.io/api/v1/sdk' });"
   }
 }
