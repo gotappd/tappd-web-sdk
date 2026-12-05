@@ -3,6 +3,7 @@
  * Customer Data Platform SDK for web applications
  */
 import { type AttributionTouchRecord } from './attributionStore';
+import { TappdInbox } from './inbox/inbox';
 export interface TappdConfig {
     appId: string;
     apiUrl?: string;
@@ -21,6 +22,12 @@ export interface TappdConfig {
     messageFetchDedupeMs?: number;
     /** Show signup forms (popups) set up in the dashboard (default: true). */
     enableSignupForms?: boolean;
+    /**
+     * Draw published signup forms inside <div data-tappd-form="FORM_ID"></div> placeholders,
+     * on load and whenever one is added to the page (default: true). forms.mount() works
+     * either way.
+     */
+    autoMountForms?: boolean;
     /**
      * Show banners set up as floating popups (centre, corner or top bar) on their own, without a
      * getBanners() call (default: true). Inline banners still need getBanners(selector).
@@ -46,6 +53,20 @@ export interface TappdConfig {
      * Without it, setConsent(false) still works as an opt-out.
      */
     requireConsent?: boolean;
+}
+/** Inline signup forms (tappd.forms). */
+export interface TappdForms {
+    /**
+     * Draw a published signup form inside an element (or a CSS selector), in the page flow.
+     * The id defaults to the element's data-tappd-form attribute. Resolves true once the form
+     * is on the page; false if it isn't available, or while consent is pending (it is then
+     * mounted once consent is given).
+     */
+    mount(target: Element | string, formId?: string): Promise<boolean>;
+    /** Remove an inline form and put back the element's own content. */
+    unmount(target: Element | string): void;
+    /** Mount every data-tappd-form placeholder under an element (default: the whole page). */
+    scan(root?: ParentNode): void;
 }
 /** Tracking consent: 'pending' until setConsent() is called (or a choice was stored earlier). */
 export type ConsentState = 'granted' | 'denied' | 'pending';
@@ -145,6 +166,9 @@ export declare class TappdSDK {
     private renderedBanners;
     private signupForms;
     private enableSignupForms;
+    private inlineForms;
+    /** Inline signup forms: <div data-tappd-form="FORM_ID"> placeholders and forms.mount(). */
+    readonly forms: TappdForms;
     private floatingPopups;
     private popupState;
     private enableFloatingPopups;
@@ -157,6 +181,8 @@ export declare class TappdSDK {
     /** identify/track calls made while consent is pending; replayed on grant. */
     private pendingCalls;
     private static readonly CONSENT_KEY;
+    /** Content card inbox (src/inbox), created on first use of `inbox`. */
+    private inboxClient;
     private static readonly MAX_PENDING_CALLS;
     constructor(config: TappdConfig);
     /**
@@ -303,6 +329,12 @@ export declare class TappdSDK {
      * Reset SDK (clear user data)
      */
     reset(): void;
+    /**
+     * Content card inbox: tappd.inbox.list(), .unreadCount(), .markRead(id), .markClicked(id),
+     * .dismiss(id), .onChange(cb), and .showUI() for a ready-made bell and panel.
+     * See src/inbox/inbox.ts.
+     */
+    get inbox(): TappdInbox;
     /**
      * Get current timezone
      */
