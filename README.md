@@ -368,7 +368,7 @@ console.log('Anonymous ID:', anonymousId);
 
 #### `reset()`
 
-Reset the SDK state (clear user data, useful for logout).
+Reset the SDK state when someone signs out. It clears the user data and starts a new anonymous id, so the next person on the same browser is tracked as a new visitor.
 
 ```javascript
 tappd.reset();

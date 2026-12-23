@@ -1311,6 +1311,13 @@ export class TappdSDK {
       return;
     }
     this.currentUserId = null;
+    // Sign-out: start a new anonymous id, so the next person on this browser is a new visitor
+    // and their browsing never lands on the profile of the person who just signed out.
+    try {
+      localStorage.removeItem('_tappd_anonymous_id');
+    } catch {
+      // localStorage not available
+    }
     this.anonymousId = this.getOrCreateAnonymousId();
     this.pageTracker = null;
     this.startNewSession();
