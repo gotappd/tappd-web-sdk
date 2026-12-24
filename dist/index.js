@@ -29,9 +29,11 @@ import { CUSTOMER_SYSTEM_ATTRIBUTE_KEYS, CUSTOMER_SYSTEM_ATTRIBUTE_KEY_LIST, } f
 import { recordLocalTouch, getTouchesForConversion, flushAttributionSync, syncIdentifyMerge, } from './attributionStore';
 import { sortInAppMessagesByPriority } from './iamDisplayPriority';
 import { SignupForms } from './forms/signupForms';
+import { InlineForms } from './forms/inlineForms';
 import { FloatingPopups } from './popups/floatingPopups';
 import { readPreviewToken, isInlineEligible, withView } from './popups/rules';
 import { PopupBrowserState, hintsOf } from './popups/browserState';
+import { TappdInbox } from './inbox/inbox';
 // Global reference to SDK instance for href="tappd.closeIAM()" support
 let globalSDKInstance = null;
 export class TappdSDK {
@@ -74,6 +76,8 @@ export class TappdSDK {
         this.listenersInstalled = false;
         /** identify/track calls made while consent is pending; replayed on grant. */
         this.pendingCalls = [];
+        /** Content card inbox (src/inbox), created on first use of `inbox`. */
+        this.inboxClient = null;
         /**
          * Banner API
          */
@@ -124,6 +128,27 @@ export class TappdSDK {
         this.serviceWorkerScope = config.serviceWorkerScope;
         this.autoPromptPush = config.autoPromptPush !== false;
         this.enableSignupForms = config.enableSignupForms !== false;
+        this.inlineForms = new InlineForms({
+            appId: this.appId,
+            apiUrl: this.apiUrl,
+            getAnonymousId: () => this.anonymousId,
+            identify: (externalId, email) => this.identify({ external_id: externalId, email }),
+            rememberEmail: (email) => {
+                try {
+                    localStorage.setItem('_tappd_email', email);
+                }
+                catch (_a) {
+                    /* private mode */
+                }
+            },
+            ensureStyles: () => this.injectStyles(),
+            log: (...args) => this.log(...args),
+        }, { autoMount: config.autoMountForms !== false });
+        this.forms = {
+            mount: (target, formId) => this.inlineForms.mount(target, formId),
+            unmount: (target) => this.inlineForms.unmount(target),
+            scan: (root) => this.inlineForms.scan(root),
+        };
         this.enableFloatingPopups = config.enableFloatingPopups !== false;
         this.requireConsent = config.requireConsent === true;
         this.consentState = this.readStoredConsent();
@@ -169,6 +194,11 @@ export class TappdSDK {
                         return globalSDKInstance.previousPage(messageId);
                     }
                 },
+                forms: {
+                    mount: (target, formId) => globalSDKInstance ? globalSDKInstance.forms.mount(target, formId) : Promise.resolve(false),
+                    unmount: (target) => globalSDKInstance === null || globalSDKInstance === void 0 ? void 0 : globalSDKInstance.forms.unmount(target),
+                    scan: (root) => globalSDKInstance === null || globalSDKInstance === void 0 ? void 0 : globalSDKInstance.forms.scan(root),
+                },
             };
         }
     }
@@ -189,6 +219,8 @@ export class TappdSDK {
             if (this.autoTrack)
                 this.trackPageView();
             (_a = this.floatingPopups) === null || _a === void 0 ? void 0 : _a.start();
+            if (typeof window !== 'undefined')
+                this.inlineForms.start();
             if (this.enableInAppMessages && this.autoDisplayMessages) {
                 this.isUserActive = true;
                 this.lastActivityTime = Date.now();
@@ -213,6 +245,10 @@ export class TappdSDK {
         }
         if (this.enableFloatingPopups && typeof window !== 'undefined') {
             this.initializeFloatingPopups();
+        }
+        // Inline forms are page content, so they start as soon as the DOM is ready.
+        if (typeof window !== 'undefined') {
+            this.inlineForms.start();
         }
         // Attribution: flush offline queue when back online / on init
         this.setupAttributionSync();
@@ -264,11 +300,12 @@ export class TappdSDK {
      *   unsubscribeFromPush() as well if the visitor withdrew consent for push.
      */
     setConsent(granted) {
+        var _a, _b;
         this.consentState = granted ? 'granted' : 'denied';
         try {
             localStorage.setItem(TappdSDK.CONSENT_KEY, this.consentState);
         }
-        catch (_a) {
+        catch (_c) {
             /* storage unavailable: the choice lasts for this page only */
         }
         if (granted) {
@@ -284,10 +321,12 @@ export class TappdSDK {
                 }
             });
             this.log('[Tappd SDK] Consent granted');
+            (_a = this.inboxClient) === null || _a === void 0 ? void 0 : _a.identityChanged();
             return;
         }
         this.pendingCalls = [];
         this.stopTracking();
+        (_b = this.inboxClient) === null || _b === void 0 ? void 0 : _b.identityChanged();
         this.log('[Tappd SDK] Consent denied — tracking stopped and local data cleared');
     }
     /** Current consent choice ('pending' when none was made). */
@@ -302,6 +341,7 @@ export class TappdSDK {
         var _a;
         this.running = false;
         (_a = this.floatingPopups) === null || _a === void 0 ? void 0 : _a.stop();
+        this.inlineForms.stop();
         this.stopMessagePolling();
         this.hidePermissionPrompt();
         this.session = null;
@@ -681,7 +721,7 @@ export class TappdSDK {
      */
     identify(attributes) {
         return __awaiter(this, void 0, void 0, function* () {
-            var _a, _b;
+            var _a, _b, _c;
             if (this.deferUntilConsent(() => { this.identify(attributes).catch(() => { }); }))
                 return;
             try {
@@ -720,6 +760,7 @@ export class TappdSDK {
                     this.log('[Tappd SDK] Attribution identify-merge error:', attrErr);
                 }
                 this.log('[Tappd SDK] Customer identified:', attributes.external_id);
+                (_c = this.inboxClient) === null || _c === void 0 ? void 0 : _c.identityChanged();
                 // Move an anonymous push subscription onto the identified customer
                 this.syncPushSubscription().catch(() => { });
                 this.persistSessionHeartbeat().catch((err) => {
@@ -1060,12 +1101,21 @@ export class TappdSDK {
      * Reset SDK (clear user data)
      */
     reset() {
+        var _a;
         if (!this.running) {
             // Nothing is being tracked; just forget anything held for replay
             this.pendingCalls = [];
             return;
         }
         this.currentUserId = null;
+        // Sign-out: start a new anonymous id, so the next person on this browser is a new visitor
+        // and their browsing never lands on the profile of the person who just signed out.
+        try {
+            localStorage.removeItem('_tappd_anonymous_id');
+        }
+        catch (_b) {
+            // localStorage not available
+        }
         this.anonymousId = this.getOrCreateAnonymousId();
         this.pageTracker = null;
         this.startNewSession();
@@ -1084,10 +1134,37 @@ export class TappdSDK {
             localStorage.removeItem('_tappd_external_id');
             localStorage.removeItem(this.cacheKey);
         }
-        catch (_a) {
+        catch (_c) {
             // localStorage not available
         }
+        (_a = this.inboxClient) === null || _a === void 0 ? void 0 : _a.identityChanged();
         this.log('[Tappd SDK] Reset');
+    }
+    /**
+     * Content card inbox: tappd.inbox.list(), .unreadCount(), .markRead(id), .markClicked(id),
+     * .dismiss(id), .onChange(cb), and .showUI() for a ready-made bell and panel.
+     * See src/inbox/inbox.ts.
+     */
+    get inbox() {
+        if (!this.inboxClient) {
+            this.inboxClient = new TappdInbox({
+                appId: this.appId,
+                apiUrl: this.apiUrl,
+                getIdentity: () => {
+                    if (!this.running || !this.anonymousId)
+                        return null;
+                    const identity = { anonymousId: this.anonymousId };
+                    const externalId = this.getExternalId();
+                    if (externalId)
+                        identity.external_id = externalId;
+                    if (this.currentUserId && this.currentUserId !== this.anonymousId)
+                        identity.userId = this.currentUserId;
+                    return identity;
+                },
+                log: (...args) => this.log(...args),
+            });
+        }
+        return this.inboxClient;
     }
     /**
      * Get current timezone
