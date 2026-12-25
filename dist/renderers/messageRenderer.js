@@ -2,6 +2,7 @@
  * Message Renderer for In-App Messages
  * Layout values come from resolveIamCanvasLayout (dashboard preview parity).
  */
+import { buildPageNav } from '../pageNav';
 import { renderBlocks } from './blockRenderer';
 import { applyStyleMap, resolveIamBannerContainerStyle, resolveIamCloseButtonStyle, resolveIamFullscreenContainerStyle, resolveIamModalContainerStyle, resolveIamNotificationContainerStyle, resolveIamNotificationViewportPaddingPx, resolveIamOverlayOpacity, resolveIamScrollPaddingPx, resolveIamViewportPaddingPx, shouldShowIamCloseButton, } from '../resolveIamCanvasLayout';
 function makeBlockCallbacks(message, options) {
@@ -64,6 +65,34 @@ function appendCloseButton(parent, config, onDismiss) {
     closeButton.setAttribute('aria-label', 'Close');
     closeButton.addEventListener('click', onDismiss);
     parent.appendChild(closeButton);
+}
+/** Designed page buttons (config.pageNavigation), or null to keep the classic buttons. */
+function styledPageNav(message, options, config, pageIndex) {
+    var _a;
+    const count = ((_a = config.pages) === null || _a === void 0 ? void 0 : _a.length) || 0;
+    const parts = buildPageNav(config, pageIndex, count, {
+        onPrev: () => { var _a; if (pageIndex > 0)
+            (_a = options.onNavigatePage) === null || _a === void 0 ? void 0 : _a.call(options, message._id, pageIndex - 1); },
+        onNext: () => { var _a; if (pageIndex < count - 1)
+            (_a = options.onNavigatePage) === null || _a === void 0 ? void 0 : _a.call(options, message._id, pageIndex + 1); },
+        onGo: (i) => { var _a; if (i !== pageIndex && i >= 0 && i < count)
+            (_a = options.onNavigatePage) === null || _a === void 0 ? void 0 : _a.call(options, message._id, i); },
+        onDone: () => { var _a; return (_a = options.onDismiss) === null || _a === void 0 ? void 0 : _a.call(options, message._id); },
+    });
+    if ((parts === null || parts === void 0 ? void 0 : parts.top) && shouldShowIamCloseButton(config))
+        parts.top.style.paddingRight = '52px';
+    return parts;
+}
+/** Side arrows sit over the content edges: pad the scroll area so they cover nothing. */
+function applySideInset(stack, parts) {
+    if (!(parts === null || parts === void 0 ? void 0 : parts.sideInset))
+        return stack;
+    const area = stack.querySelector('.tappd-message-content');
+    if (area) {
+        area.style.paddingLeft = `${parts.sideInset}px`;
+        area.style.paddingRight = `${parts.sideInset}px`;
+    }
+    return stack;
 }
 function appendMultiPageNav(parent, message, options, config, currentPageIndex) {
     if (!config.pages || config.pages.length <= 1 || config.showNavigationButtons === false)
@@ -244,8 +273,26 @@ function renderBanner(message, options) {
         dismissButton.addEventListener('click', () => { var _a; return (_a = options.onDismiss) === null || _a === void 0 ? void 0 : _a.call(options, message._id); });
         contentWrapper.appendChild(dismissButton);
     }
+    const bannerNav = styledPageNav(message, options, config, currentPageIndex);
+    if (bannerNav === null || bannerNav === void 0 ? void 0 : bannerNav.top)
+        banner.appendChild(bannerNav.top);
+    if (bannerNav === null || bannerNav === void 0 ? void 0 : bannerNav.sideInset) {
+        contentWrapper.style.paddingLeft = `${bannerNav.sideInset}px`;
+        contentWrapper.style.paddingRight = `${bannerNav.sideInset}px`;
+    }
     banner.appendChild(contentWrapper);
-    appendMultiPageNav(banner, message, options, config, currentPageIndex);
+    if (bannerNav) {
+        if (bannerNav.bottom) {
+            bannerNav.bottom.style.paddingTop = '8px';
+            bannerNav.bottom.style.paddingBottom = '12px';
+            banner.appendChild(bannerNav.bottom);
+        }
+        if (bannerNav.overlay)
+            banner.appendChild(bannerNav.overlay);
+    }
+    else {
+        appendMultiPageNav(banner, message, options, config, currentPageIndex);
+    }
     attachPageSwipe(banner, message, options, config, currentPageIndex);
     const animation = config.animation || 'slide';
     if (animation === 'slide') {
@@ -323,8 +370,19 @@ function renderOverlayModalShell(message, options, className) {
     shell.style.flexDirection = 'column';
     applyStyleMap(shell, resolveIamModalContainerStyle(config, currentPageIndex));
     appendCloseButton(shell, config, () => { var _a; return (_a = options.onDismiss) === null || _a === void 0 ? void 0 : _a.call(options, message._id); });
-    shell.appendChild(createScrollStack(message, options, config, blocks, currentPageIndex, false));
-    appendMultiPageNav(shell, message, options, config, currentPageIndex);
+    const shellNav = styledPageNav(message, options, config, currentPageIndex);
+    if (shellNav === null || shellNav === void 0 ? void 0 : shellNav.top)
+        shell.appendChild(shellNav.top);
+    shell.appendChild(applySideInset(createScrollStack(message, options, config, blocks, currentPageIndex, false), shellNav));
+    if (shellNav) {
+        if (shellNav.bottom)
+            shell.appendChild(shellNav.bottom);
+        if (shellNav.overlay)
+            shell.appendChild(shellNav.overlay);
+    }
+    else {
+        appendMultiPageNav(shell, message, options, config, currentPageIndex);
+    }
     overlayEl.appendChild(shell);
     const animation = config.animation || 'fade';
     if (animation === 'fade') {
@@ -369,8 +427,27 @@ function renderFullScreen(message, options) {
     fullScreen.style.boxSizing = 'border-box';
     applyStyleMap(fullScreen, resolveIamFullscreenContainerStyle(config, currentPageIndex));
     appendCloseButton(fullScreen, config, () => { var _a; return (_a = options.onDismiss) === null || _a === void 0 ? void 0 : _a.call(options, message._id); });
-    fullScreen.appendChild(createScrollStack(message, options, config, blocks, currentPageIndex, true));
-    appendMultiPageNav(fullScreen, message, options, config, currentPageIndex);
+    const fsNav = styledPageNav(message, options, config, currentPageIndex);
+    if (fsNav) {
+        fullScreen.style.display = 'flex';
+        fullScreen.style.flexDirection = 'column';
+    }
+    if (fsNav === null || fsNav === void 0 ? void 0 : fsNav.top) {
+        fsNav.top.style.paddingTop = 'calc(14px + env(safe-area-inset-top, 0px))';
+        fullScreen.appendChild(fsNav.top);
+    }
+    fullScreen.appendChild(applySideInset(createScrollStack(message, options, config, blocks, currentPageIndex, true), fsNav));
+    if (fsNav) {
+        if (fsNav.bottom) {
+            fsNav.bottom.style.paddingBottom = 'calc(16px + env(safe-area-inset-bottom, 0px))';
+            fullScreen.appendChild(fsNav.bottom);
+        }
+        if (fsNav.overlay)
+            fullScreen.appendChild(fsNav.overlay);
+    }
+    else {
+        appendMultiPageNav(fullScreen, message, options, config, currentPageIndex);
+    }
     const animation = config.animation || 'fade';
     if (animation === 'fade') {
         fullScreen.style.opacity = '0';
@@ -425,7 +502,15 @@ function renderNotification(message, options) {
     notification.style.flexDirection = 'column';
     applyStyleMap(notification, resolveIamNotificationContainerStyle(config, currentPageIndex));
     appendCloseButton(notification, config, () => { var _a; return (_a = options.onDismiss) === null || _a === void 0 ? void 0 : _a.call(options, message._id); });
-    notification.appendChild(createScrollStack(message, options, config, blocks, currentPageIndex, false));
+    // Notifications never drew the classic buttons; designed ones show when a style is set.
+    const notifNav = styledPageNav(message, options, config, currentPageIndex);
+    if (notifNav === null || notifNav === void 0 ? void 0 : notifNav.top)
+        notification.appendChild(notifNav.top);
+    notification.appendChild(applySideInset(createScrollStack(message, options, config, blocks, currentPageIndex, false), notifNav));
+    if (notifNav === null || notifNav === void 0 ? void 0 : notifNav.bottom)
+        notification.appendChild(notifNav.bottom);
+    if (notifNav === null || notifNav === void 0 ? void 0 : notifNav.overlay)
+        notification.appendChild(notifNav.overlay);
     root.appendChild(notification);
     const initialTransform = (() => {
         if (animationDirection === 'up')

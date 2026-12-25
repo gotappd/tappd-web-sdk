@@ -1,3 +1,4 @@
+import type { IamPageNavigation } from '../pageNav';
 /**
  * In-app message types — aligned with dashboard `apps/front/composables/types/inAppMessage.ts` and `cardBlocks.ts`.
  */
@@ -367,6 +368,8 @@ export interface InAppMessageConfig {
     closeButton?: boolean;
     showCloseButton?: boolean;
     showNavigationButtons?: boolean;
+    /** Designed page buttons (src/pageNav.ts). Without it the classic Previous / Next buttons show. */
+    pageNavigation?: IamPageNavigation;
     closeButtonPosition?: 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
     overlay?: boolean;
     overlayOpacity?: number;

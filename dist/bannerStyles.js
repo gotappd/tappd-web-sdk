@@ -193,10 +193,10 @@ function solidButton(ctx, cta, colors, styles) {
     if (styles)
         css(node, styles);
     bind(node, cta, ctx);
-    return node;
+    return field(ctx, node, 'cta');
 }
 /** Underlined text link (second button). */
-function textLink(ctx, label, link, styles) {
+function textLink(ctx, label, link, styles, name = 'secondaryCta') {
     const a = make('a', {
         display: 'inline-flex',
         alignItems: 'center',
@@ -213,7 +213,7 @@ function textLink(ctx, label, link, styles) {
     if (styles)
         css(a, styles);
     bind(a, { action: 'link', link }, ctx);
-    return a;
+    return field(ctx, a, name);
 }
 function eyebrow(ctx, color, styles) {
     const t = text(ctx.c.eyebrow, 60);
@@ -230,7 +230,7 @@ function eyebrow(ctx, color, styles) {
     }, t);
     if (styles)
         css(p, styles);
-    return p;
+    return field(ctx, p, 'eyebrow');
 }
 function heading(ctx, styles) {
     const t = text(ctx.c.title, 160);
@@ -249,7 +249,7 @@ function heading(ctx, styles) {
     if (styles)
         css(h, styles);
     ctx.titleEl = h;
-    return h;
+    return field(ctx, h, 'title');
 }
 function paragraph(value, styles) {
     const t = text(value, 400);
@@ -284,6 +284,15 @@ function closeButton(ctx, styles) {
     if (styles)
         css(b, styles);
     return b;
+}
+/** Editor preview: tags a part with the field it shows, so a click can jump to that field. */
+function field(ctx, node, name) {
+    if (node && ctx.opts.preview)
+        node.setAttribute('data-tappd-field', name);
+    return node;
+}
+function message(ctx, styles) {
+    return field(ctx, paragraph(ctx.c.message, styles), 'message');
 }
 function append(parent, ...kids) {
     for (const k of kids)
@@ -341,6 +350,7 @@ function announcement(ctx) {
         lineHeight: '1.4',
     });
     line.setAttribute('aria-live', 'off');
+    field(ctx, line, 'messages');
     const msgText = make('span');
     const sep = make('span', { opacity: '0.45' }, '·');
     sep.setAttribute('aria-hidden', 'true');
@@ -377,7 +387,8 @@ function announcement(ctx) {
         i = (n + messages.length) % messages.length;
         current = messages[i];
         msgText.textContent = current.text;
-        const hasLink = !!(current.linkText && current.link);
+        // The editor preview shows the link as soon as it has words, before its page is added.
+        const hasLink = !!(current.linkText && (current.link || ctx.opts.preview));
         css(link, { display: hasLink ? 'inline-flex' : 'none' });
         css(sep, { display: hasLink ? 'inline' : 'none' });
         linkLabel.textContent = current.linkText;
@@ -433,11 +444,11 @@ function countdown(ctx) {
         const title = make('span', { fontFamily: ctx.heading, fontStyle: 'italic', fontSize: '20px', fontWeight: '500', letterSpacing: '-0.01em' }, t);
         title.id = 'tappd-banner-title-' + ctx.opts.idPrefix;
         ctx.titleEl = title;
-        left.appendChild(title);
+        left.appendChild(field(ctx, title, 'title'));
     }
     const m = text(c.message, 120);
     if (m)
-        left.appendChild(make('span', { opacity: '0.85' }, m));
+        left.appendChild(field(ctx, make('span', { opacity: '0.85' }, m), 'message'));
     const timer = make('div', { display: 'flex', alignItems: 'center', gap: '6px' });
     const label = make('span', { fontSize: '11px', letterSpacing: '0.1em', textTransform: 'uppercase', opacity: '0.75', marginRight: '6px' }, 'Ends in');
     timer.appendChild(label);
@@ -508,12 +519,12 @@ function promoCode(ctx) {
     });
     const copy = make('div', { position: 'relative', display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '600px', minWidth: '0' });
     const h = heading(ctx, { fontSize: '40px' });
-    const msg = paragraph(c.message, { opacity: '0.8' });
+    const msg = message(ctx, { opacity: '0.8' });
     append(copy, eyebrow(ctx, ctx.accent), h, msg);
     if (cta && cta.action === 'link' && !code)
         append(copy, actionsRow(ctx, solidButton(ctx, cta, { bg: ctx.accent, fg: ctx.accentText }), null));
     else if (cta && cta.action === 'link')
-        copy.appendChild(textLink(ctx, cta.text, cta.link, { fontSize: '14px', minHeight: '32px' }));
+        copy.appendChild(textLink(ctx, cta.text, cta.link, { fontSize: '14px', minHeight: '32px' }, 'cta'));
     let ticket = null;
     let codeEl = null;
     let codeBox = null;
@@ -534,7 +545,7 @@ function promoCode(ctx) {
         codeBox = make('div', { display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '4px', padding: '16px 24px', borderRight: '2px dashed rgba(20,20,20,.16)', minWidth: '0', flex: '1' });
         codeBox.appendChild(make('span', { fontSize: '11px', letterSpacing: '0.12em', textTransform: 'uppercase', color: '#6b6b6b' }, 'Your code'));
         codeEl = make('span', { fontSize: '24px', fontWeight: '600', letterSpacing: '0.14em', lineHeight: '1.2', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, code);
-        codeBox.appendChild(codeEl);
+        codeBox.appendChild(field(ctx, codeEl, 'code'));
         btnWrap = make('div', { display: 'flex', alignItems: 'center', padding: '14px 18px' });
         const btn = make('button', {
             alignItems: 'center', justifyContent: 'center', gap: '8px', minHeight: '44px', minWidth: '132px', padding: '0 18px',
@@ -628,12 +639,12 @@ function bigOffer(ctx) {
     const numberEl = bigText ? make('span', { fontFamily: ctx.heading, fontWeight: '400', lineHeight: '0.8', letterSpacing: '-0.05em', whiteSpace: 'nowrap' }, bigText) : null;
     const suffixText = text(c.bigSuffix, 12);
     const suffixEl = suffixText ? make('span', { fontFamily: ctx.heading, fontStyle: 'italic', lineHeight: '1', paddingBottom: '4px' }, suffixText) : null;
-    append(big, numberEl, suffixEl);
+    append(big, field(ctx, numberEl, 'bigText'), field(ctx, suffixEl, 'bigSuffix'));
     const divider = make('div', { position: 'absolute', top: '0', bottom: '0', width: '1px', backgroundColor: withAlpha(ctx.fg, 0.2) });
     divider.setAttribute('aria-hidden', 'true');
     const copy = make('div', { display: 'flex', flexDirection: 'column', gap: '14px', minWidth: '0' });
     const h = heading(ctx);
-    append(copy, eyebrow(ctx, undefined, { opacity: '0.75' }), h, paragraph(c.message, { opacity: '0.82' }), actionsRow(ctx, cta ? solidButton(ctx, cta, { bg: ctx.accent, fg: ctx.accentText }) : null, second ? textLink(ctx, second.text, second.link, { textDecorationColor: withAlpha(ctx.fg, 0.5) }) : null));
+    append(copy, eyebrow(ctx, undefined, { opacity: '0.75' }), h, message(ctx, { opacity: '0.82' }), actionsRow(ctx, cta ? solidButton(ctx, cta, { bg: ctx.accent, fg: ctx.accentText }) : null, second ? textLink(ctx, second.text, second.link, { textDecorationColor: withAlpha(ctx.fg, 0.5) }) : null));
     append(root, bigText || suffixText ? divider : null, bigText || suffixText ? big : null, copy);
     ctx.layouts.push((size) => {
         const lg = size === 'lg';
@@ -670,7 +681,7 @@ function editorial(ctx) {
     if (eb && !center)
         eb.insertBefore(make('span', { display: 'block', width: '32px', height: '1px', backgroundColor: 'currentColor', opacity: '0.7' }), eb.firstChild);
     const h = heading(ctx, { fontWeight: '400', letterSpacing: '-0.025em', lineHeight: '1.03' });
-    const msg = paragraph(c.message, { fontSize: '17px', opacity: '0.82', maxWidth: '460px' });
+    const msg = message(ctx, { fontSize: '17px', opacity: '0.82', maxWidth: '460px' });
     const actions = actionsRow(ctx, cta ? solidButton(ctx, cta, { bg: ctx.accent, fg: ctx.accentText }, { minHeight: '52px', padding: '0 32px' }) : null, second ? textLink(ctx, second.text, second.link, { textDecorationColor: withAlpha(ctx.fg, 0.5) }) : null, { marginTop: '10px', justifyContent: center ? 'center' : 'flex-start' });
     append(copy, eb, h, msg, actions);
     root.appendChild(copy);
@@ -720,7 +731,7 @@ function feature(ctx) {
             }
         }
     }
-    append(body, eyebrow(ctx, ctx.accent), h, paragraph(c.message, { fontSize: '16px', opacity: '0.8' }), list, actionsRow(ctx, cta ? solidButton(ctx, cta, { bg: ctx.accent, fg: ctx.accentText }, { minHeight: '50px', padding: '0 28px' }) : null, second ? textLink(ctx, second.text, second.link) : null));
+    append(body, eyebrow(ctx, ctx.accent), h, message(ctx, { fontSize: '16px', opacity: '0.8' }), list, actionsRow(ctx, cta ? solidButton(ctx, cta, { bg: ctx.accent, fg: ctx.accentText }, { minHeight: '50px', padding: '0 28px' }) : null, second ? textLink(ctx, second.text, second.link) : null));
     append(root, media, body);
     ctx.layouts.push((size) => {
         const stacked = size === 'sm' || !media;
@@ -763,8 +774,9 @@ function corner(ctx) {
         link.appendChild(make('span', undefined, cta.text));
         link.appendChild(icon(ARROW, 14, 2.2));
         bind(link, cta, ctx);
+        field(ctx, link, 'cta');
     }
-    append(body, eb, h, paragraph(c.message, { fontSize: '13px', opacity: '0.7', lineHeight: '1.45' }), link);
+    append(body, eb, h, message(ctx, { fontSize: '13px', opacity: '0.7', lineHeight: '1.45' }), link);
     append(root, thumb, body, closeButton(ctx, { position: 'absolute', top: '6px', right: '6px', width: '32px', height: '32px' }));
     ctx.layouts.push((size) => {
         if (thumb)
@@ -782,6 +794,7 @@ function shipping(ctx) {
     badge.appendChild(icon(TRUCK, 16, 1.8));
     const line = make('p', { margin: '0', fontSize: '14px', lineHeight: '1.4', minWidth: '0' });
     line.setAttribute('aria-live', 'polite');
+    field(ctx, line, 'message');
     const track = make('div', { position: 'relative', height: '6px', borderRadius: '999px', backgroundColor: withAlpha(ctx.fg, 0.1), overflow: 'hidden', flexShrink: '0' });
     track.setAttribute('role', 'progressbar');
     track.setAttribute('aria-label', 'Progress to free shipping');

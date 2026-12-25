@@ -1,27 +1,27 @@
 {
   "name": "@tappd/web-sdk",
-  "version": "1.0.28",
-  "builtAt": "2026-12-25T03:26:02.760Z",
+  "version": "1.0.29",
+  "builtAt": "2026-12-25T06:14:31.872Z",
   "cdnBase": "https://cdn.tappd.io",
   "files": {
     "tappd-sdk.min.js": {
-      "bytes": 247484,
-      "integrity": "sha384-yoaJWwO3rG50vXpHAzarr6yKr9ceWTkvqtaWY25x0Jxf38VLfjQj7kEBkSJP+b6f",
+      "bytes": 257368,
+      "integrity": "sha384-qIH+oMvXdkjnEdY9iq5qXkOMciBi7DSoR1LB607v6xhFZvsD/ryofp5cywiurzbt",
       "urls": {
         "latest": "https://cdn.tappd.io/web-sdk/v1/tappd-sdk.min.js",
-        "versioned": "https://cdn.tappd.io/web-sdk/1.0.28/tappd-sdk.min.js"
+        "versioned": "https://cdn.tappd.io/web-sdk/1.0.29/tappd-sdk.min.js"
       }
     },
     "tappd-sw.js": {
       "bytes": 5757,
       "urls": {
         "latest": "https://cdn.tappd.io/web-sdk/v1/tappd-sw.js",
-        "versioned": "https://cdn.tappd.io/web-sdk/1.0.28/tappd-sw.js"
+        "versioned": "https://cdn.tappd.io/web-sdk/1.0.29/tappd-sw.js"
       }
     }
   },
   "usage": {
-    "script": "<script src=\"https://cdn.tappd.io/web-sdk/v1/tappd-sdk.min.js\" integrity=\"sha384-yoaJWwO3rG50vXpHAzarr6yKr9ceWTkvqtaWY25x0Jxf38VLfjQj7kEBkSJP+b6f\" crossorigin=\"anonymous\"></script>",
+    "script": "<script src=\"https://cdn.tappd.io/web-sdk/v1/tappd-sdk.min.js\" integrity=\"sha384-qIH+oMvXdkjnEdY9iq5qXkOMciBi7DSoR1LB607v6xhFZvsD/ryofp5cywiurzbt\" crossorigin=\"anonymous\"></script>",
     "init": "const tappd = new TappdSDK.TappdSDK({ appId: 'YOUR_APP_ID', apiUrl: 'https://sdk.tappd.io/api/v1/sdk' });"
   }
 }

@@ -4,6 +4,7 @@
  */
 
 import type { InAppMessage, InAppMessageConfig } from '../types/inAppMessage';
+import { buildPageNav, type PageNavParts } from '../pageNav';
 import { renderBlocks, type BlockRenderCallbacks } from './blockRenderer';
 import type { IamGameSession } from '../iamGames';
 import {
@@ -106,6 +107,35 @@ function appendCloseButton(
   closeButton.setAttribute('aria-label', 'Close');
   closeButton.addEventListener('click', onDismiss);
   parent.appendChild(closeButton);
+}
+
+/** Designed page buttons (config.pageNavigation), or null to keep the classic buttons. */
+function styledPageNav(
+  message: InAppMessage,
+  options: RenderOptions,
+  config: InAppMessageConfig,
+  pageIndex: number
+): PageNavParts | null {
+  const count = config.pages?.length || 0;
+  const parts = buildPageNav(config, pageIndex, count, {
+    onPrev: () => { if (pageIndex > 0) options.onNavigatePage?.(message._id, pageIndex - 1); },
+    onNext: () => { if (pageIndex < count - 1) options.onNavigatePage?.(message._id, pageIndex + 1); },
+    onGo: (i: number) => { if (i !== pageIndex && i >= 0 && i < count) options.onNavigatePage?.(message._id, i); },
+    onDone: () => options.onDismiss?.(message._id),
+  });
+  if (parts?.top && shouldShowIamCloseButton(config)) parts.top.style.paddingRight = '52px';
+  return parts;
+}
+
+/** Side arrows sit over the content edges: pad the scroll area so they cover nothing. */
+function applySideInset(stack: HTMLElement, parts: PageNavParts | null): HTMLElement {
+  if (!parts?.sideInset) return stack;
+  const area = stack.querySelector('.tappd-message-content') as HTMLElement | null;
+  if (area) {
+    area.style.paddingLeft = `${parts.sideInset}px`;
+    area.style.paddingRight = `${parts.sideInset}px`;
+  }
+  return stack;
 }
 
 function appendMultiPageNav(
@@ -320,8 +350,23 @@ function renderBanner(message: InAppMessage, options: RenderOptions): HTMLElemen
     contentWrapper.appendChild(dismissButton);
   }
 
+  const bannerNav = styledPageNav(message, options, config, currentPageIndex);
+  if (bannerNav?.top) banner.appendChild(bannerNav.top);
+  if (bannerNav?.sideInset) {
+    contentWrapper.style.paddingLeft = `${bannerNav.sideInset}px`;
+    contentWrapper.style.paddingRight = `${bannerNav.sideInset}px`;
+  }
   banner.appendChild(contentWrapper);
-  appendMultiPageNav(banner, message, options, config, currentPageIndex);
+  if (bannerNav) {
+    if (bannerNav.bottom) {
+      bannerNav.bottom.style.paddingTop = '8px';
+      bannerNav.bottom.style.paddingBottom = '12px';
+      banner.appendChild(bannerNav.bottom);
+    }
+    if (bannerNav.overlay) banner.appendChild(bannerNav.overlay);
+  } else {
+    appendMultiPageNav(banner, message, options, config, currentPageIndex);
+  }
   attachPageSwipe(banner, message, options, config, currentPageIndex);
 
   const animation = config.animation || 'slide';
@@ -405,8 +450,15 @@ function renderOverlayModalShell(
   applyStyleMap(shell, resolveIamModalContainerStyle(config, currentPageIndex));
 
   appendCloseButton(shell, config, () => options.onDismiss?.(message._id));
-  shell.appendChild(createScrollStack(message, options, config, blocks, currentPageIndex, false));
-  appendMultiPageNav(shell, message, options, config, currentPageIndex);
+  const shellNav = styledPageNav(message, options, config, currentPageIndex);
+  if (shellNav?.top) shell.appendChild(shellNav.top);
+  shell.appendChild(applySideInset(createScrollStack(message, options, config, blocks, currentPageIndex, false), shellNav));
+  if (shellNav) {
+    if (shellNav.bottom) shell.appendChild(shellNav.bottom);
+    if (shellNav.overlay) shell.appendChild(shellNav.overlay);
+  } else {
+    appendMultiPageNav(shell, message, options, config, currentPageIndex);
+  }
 
   overlayEl.appendChild(shell);
 
@@ -458,8 +510,25 @@ function renderFullScreen(message: InAppMessage, options: RenderOptions): HTMLEl
   applyStyleMap(fullScreen, resolveIamFullscreenContainerStyle(config, currentPageIndex));
 
   appendCloseButton(fullScreen, config, () => options.onDismiss?.(message._id));
-  fullScreen.appendChild(createScrollStack(message, options, config, blocks, currentPageIndex, true));
-  appendMultiPageNav(fullScreen, message, options, config, currentPageIndex);
+  const fsNav = styledPageNav(message, options, config, currentPageIndex);
+  if (fsNav) {
+    fullScreen.style.display = 'flex';
+    fullScreen.style.flexDirection = 'column';
+  }
+  if (fsNav?.top) {
+    fsNav.top.style.paddingTop = 'calc(14px + env(safe-area-inset-top, 0px))';
+    fullScreen.appendChild(fsNav.top);
+  }
+  fullScreen.appendChild(applySideInset(createScrollStack(message, options, config, blocks, currentPageIndex, true), fsNav));
+  if (fsNav) {
+    if (fsNav.bottom) {
+      fsNav.bottom.style.paddingBottom = 'calc(16px + env(safe-area-inset-bottom, 0px))';
+      fullScreen.appendChild(fsNav.bottom);
+    }
+    if (fsNav.overlay) fullScreen.appendChild(fsNav.overlay);
+  } else {
+    appendMultiPageNav(fullScreen, message, options, config, currentPageIndex);
+  }
 
   const animation = config.animation || 'fade';
   if (animation === 'fade') {
@@ -518,7 +587,12 @@ function renderNotification(message: InAppMessage, options: RenderOptions): HTML
   applyStyleMap(notification, resolveIamNotificationContainerStyle(config, currentPageIndex));
 
   appendCloseButton(notification, config, () => options.onDismiss?.(message._id));
-  notification.appendChild(createScrollStack(message, options, config, blocks, currentPageIndex, false));
+  // Notifications never drew the classic buttons; designed ones show when a style is set.
+  const notifNav = styledPageNav(message, options, config, currentPageIndex);
+  if (notifNav?.top) notification.appendChild(notifNav.top);
+  notification.appendChild(applySideInset(createScrollStack(message, options, config, blocks, currentPageIndex, false), notifNav));
+  if (notifNav?.bottom) notification.appendChild(notifNav.bottom);
+  if (notifNav?.overlay) notification.appendChild(notifNav.overlay);
 
   root.appendChild(notification);
 
