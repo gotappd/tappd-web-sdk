@@ -150,6 +150,26 @@ interface PageTracker {
 // Global reference to SDK instance for href="tappd.closeIAM()" support
 let globalSDKInstance: TappdSDK | null = null;
 
+const BANNER_STYLE_ID = 'tappd-banner-styles';
+
+/**
+ * The few banner styles that can't be inline: focus ring, hover, and no theme pseudo-elements.
+ * !important because each banner part is reset with an inline `all: unset`.
+ */
+function ensureBannerStyles(): void {
+  if (typeof document === 'undefined' || document.getElementById(BANNER_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = BANNER_STYLE_ID;
+  style.textContent = [
+    '.tappd-banner::before,.tappd-banner::after,.tappd-banner *::before,.tappd-banner *::after{content:none!important;display:none!important}',
+    '.tappd-banner button{transition:opacity .15s ease-out!important}',
+    '.tappd-banner button:hover{opacity:.85!important}',
+    '.tappd-banner button:focus-visible{outline:2px solid var(--tappd-banner-text,currentColor)!important;outline-offset:2px!important}',
+    '@media (prefers-reduced-motion: reduce){.tappd-banner button{transition:none!important}}',
+  ].join('\n');
+  (document.head || document.documentElement).appendChild(style);
+}
+
 export class TappdSDK {
   private appId: string;
   private apiUrl: string;
@@ -3900,7 +3920,8 @@ export class TappdSDK {
     bannerEl.id = `tappd-banner-${banner._id}`;
     const applyResponsive = built.applyResponsive;
     // Add animation
-    const animation = config.animation || 'fade';
+    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const animation = reduceMotion ? 'none' : (config.animation || 'fade');
     if (animation === 'fade') {
       bannerEl.style.opacity = '0';
       bannerEl.style.transition = 'opacity 0.3s ease-out';
@@ -3958,8 +3979,22 @@ export class TappdSDK {
     }
   ): { element: HTMLElement; titleEl: HTMLElement | null; applyResponsive: (() => void) | null } {
     // Create banner element
+    ensureBannerStyles();
     const bannerEl = document.createElement('div');
     bannerEl.className = 'tappd-banner';
+    // Store themes style every h3, p, button, img and empty div on the page (Dawn colours headings
+    // and hides empty divs, which removed the background image). Reset the banner and each of its
+    // parts first, so it shows only its own styles and matches the editor preview.
+    bannerEl.style.setProperty('all', 'initial');
+    const make = <K extends keyof HTMLElementTagNameMap>(tag: K): HTMLElementTagNameMap[K] => {
+      const el = document.createElement(tag);
+      el.style.setProperty('all', 'unset');
+      el.style.display = tag === 'button' ? 'inline-block' : 'block';
+      el.style.boxSizing = 'border-box';
+      // Browsers clip image content to the image box by default; `all: unset` drops that.
+      if (tag === 'img') el.style.overflow = 'hidden';
+      return el;
+    };
 
     const design = variant.design || {};
     const content = variant.content || {};
@@ -3974,6 +4009,7 @@ export class TappdSDK {
 
     bannerEl.style.backgroundColor = design.backgroundColor || '#ffffff';
     bannerEl.style.color = design.textColor || '#000000';
+    bannerEl.style.setProperty('--tappd-banner-text', design.textColor || '#000000');
     bannerEl.style.margin = design.margin || '0';
     bannerEl.style.borderRadius = design.borderRadius || '4px';
     bannerEl.style.fontFamily = design.fontFamily || 'Arial, sans-serif';
@@ -3985,9 +4021,9 @@ export class TappdSDK {
 
     // Text block
     let titleEl: HTMLElement | null = null;
-    const textContainer = document.createElement('div');
+    const textContainer = make('div');
     if (content.title) {
-      const title = document.createElement('h3');
+      const title = make('h3');
       title.id = `tappd-banner-title-${banner._id}`;
       title.textContent = content.title;
       titleEl = title;
@@ -3997,7 +4033,7 @@ export class TappdSDK {
       textContainer.appendChild(title);
     }
     if (content.message) {
-      const message = document.createElement('p');
+      const message = make('p');
       message.textContent = content.message;
       message.style.margin = '0';
       textContainer.appendChild(message);
@@ -4006,7 +4042,9 @@ export class TappdSDK {
     // CTA button
     let ctaButton: HTMLButtonElement | null = null;
     if (content.cta && content.cta.text) {
-      ctaButton = document.createElement('button');
+      ctaButton = make('button');
+      ctaButton.type = 'button';
+      ctaButton.className = 'tappd-banner-cta';
       ctaButton.textContent = content.cta.text;
       ctaButton.style.backgroundColor = design.ctaBackgroundColor || '#007bff';
       ctaButton.style.color = design.ctaTextColor || '#ffffff';
@@ -4015,13 +4053,14 @@ export class TappdSDK {
       ctaButton.style.borderRadius = '4px';
       ctaButton.style.cursor = 'pointer';
       ctaButton.style.fontSize = fontSize;
+      ctaButton.style.textAlign = 'center';
       ctaButton.addEventListener('click', () => {
         opts.onCta(content.cta);
       });
     }
 
     const makeImage = () => {
-      const img = document.createElement('img');
+      const img = make('img');
       img.src = content.imageUrl;
       img.alt = content.title || '';
       img.style.display = 'block';
@@ -4037,7 +4076,7 @@ export class TappdSDK {
       bannerEl.style.alignItems = 'center';
       bannerEl.style.justifyContent = 'space-between';
 
-      const contentContainer = document.createElement('div');
+      const contentContainer = make('div');
       contentContainer.style.display = 'flex';
       contentContainer.style.alignItems = 'center';
       contentContainer.style.flex = '1';
@@ -4084,7 +4123,7 @@ export class TappdSDK {
     } else if (layout === 'split') {
       bannerEl.style.display = 'flex';
       bannerEl.style.alignItems = 'stretch';
-      const body = document.createElement('div');
+      const body = make('div');
       body.style.flex = '1';
       body.style.padding = padding;
       body.style.display = 'flex';
@@ -4099,10 +4138,11 @@ export class TappdSDK {
       // The image fills its side and is cropped to fit; the text decides the height (at least 160px).
       let media: HTMLDivElement | null = null;
       if (hasImage) {
-        media = document.createElement('div');
+        media = make('div');
         media.style.position = 'relative';
         media.style.minHeight = '160px';
         media.style.flexShrink = '0';
+        media.style.overflow = 'hidden';
         const img = makeImage();
         img.style.position = 'absolute';
         img.style.inset = '0';
@@ -4133,13 +4173,13 @@ export class TappdSDK {
       bannerEl.style.textAlign = align;
       bannerEl.style.gap = '12px';
       if (hasImage) {
-        const bg = document.createElement('div');
+        const bg = make('div');
         bg.style.position = 'absolute';
         bg.style.inset = '0';
         bg.style.backgroundImage = `url("${String(content.imageUrl).replace(/"/g, '%22')}")`;
         bg.style.backgroundSize = 'cover';
         bg.style.backgroundPosition = 'center';
-        const tint = document.createElement('div');
+        const tint = make('div');
         tint.style.position = 'absolute';
         tint.style.inset = '0';
         tint.style.backgroundColor = design.backgroundColor || '#000000';
@@ -4159,20 +4199,26 @@ export class TappdSDK {
     // Add close button if dismissible
     if (opts.onClose) {
       const onClose = opts.onClose;
-      const closeButton = document.createElement('button');
-      closeButton.innerHTML = '×';
-      closeButton.style.background = 'none';
-      closeButton.style.border = 'none';
+      const closeButton = make('button');
+      closeButton.className = 'tappd-banner-close';
+      closeButton.textContent = '×';
+      closeButton.style.display = 'inline-flex';
+      closeButton.style.alignItems = 'center';
+      closeButton.style.justifyContent = 'center';
+      closeButton.style.minWidth = '32px';
+      closeButton.style.minHeight = '32px';
+      closeButton.style.flexShrink = '0';
       closeButton.style.fontSize = '24px';
       closeButton.style.cursor = 'pointer';
-      closeButton.style.padding = '0 8px';
+      closeButton.style.padding = '0';
       closeButton.style.color = design.textColor || '#000000';
       if (layout === 'horizontal') {
-        closeButton.style.marginLeft = '16px';
+        closeButton.style.marginLeft = '8px';
+        closeButton.style.lineHeight = '1';
       } else {
         closeButton.style.position = 'absolute';
-        closeButton.style.top = '8px';
-        closeButton.style.right = '8px';
+        closeButton.style.top = '4px';
+        closeButton.style.right = '4px';
         closeButton.style.lineHeight = '1';
         closeButton.style.zIndex = '1';
       }
