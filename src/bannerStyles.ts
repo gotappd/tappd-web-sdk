@@ -435,7 +435,8 @@ function announcement(ctx: Ctx): void {
     i = (n + messages.length) % messages.length;
     current = messages[i];
     msgText.textContent = current.text;
-    const hasLink = !!(current.linkText && current.link);
+    // The editor preview shows the link as soon as it has words, before its page is added.
+    const hasLink = !!(current.linkText && (current.link || ctx.opts.preview));
     css(link, { display: hasLink ? 'inline-flex' : 'none' });
     css(sep, { display: hasLink ? 'inline' : 'none' });
     linkLabel.textContent = current.linkText;
