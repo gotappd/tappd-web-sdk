@@ -4,6 +4,7 @@
  */
 
 import { renderMessage } from './renderers/messageRenderer';
+import { bannerStyleOf, ensureBannerStyles, renderStyledBanner, type CartTotal } from './bannerStyles';
 import { IamGameSession } from './iamGames';
 import { getStyles } from './renderers/styles';
 import {
@@ -150,27 +151,8 @@ interface PageTracker {
 // Global reference to SDK instance for href="tappd.closeIAM()" support
 let globalSDKInstance: TappdSDK | null = null;
 
-const BANNER_STYLE_ID = 'tappd-banner-styles';
-
-/**
- * The few banner styles that can't be inline: focus ring, hover, and no theme pseudo-elements.
- * !important because each banner part is reset with an inline `all: unset`.
- */
-function ensureBannerStyles(): void {
-  if (typeof document === 'undefined' || document.getElementById(BANNER_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = BANNER_STYLE_ID;
-  style.textContent = [
-    '.tappd-banner::before,.tappd-banner::after,.tappd-banner *::before,.tappd-banner *::after{content:none!important;display:none!important}',
-    '.tappd-banner button{transition:opacity .15s ease-out!important}',
-    '.tappd-banner button:hover{opacity:.85!important}',
-    '.tappd-banner button:focus-visible{outline:2px solid var(--tappd-banner-text,currentColor)!important;outline-offset:2px!important}',
-    '@media (prefers-reduced-motion: reduce){.tappd-banner button{transition:none!important}}',
-  ].join('\n');
-  (document.head || document.documentElement).appendChild(style);
-}
-
 export class TappdSDK {
+  private cartOverride: CartTotal | null = null;
   private appId: string;
   private apiUrl: string;
   private autoTrack: boolean;
@@ -3978,7 +3960,21 @@ export class TappdSDK {
       closeLabel?: string;
     }
   ): { element: HTMLElement; titleEl: HTMLElement | null; applyResponsive: (() => void) | null } {
-    // Create banner element
+    // The eight designed styles share one renderer with the editor preview (bannerStyles.ts).
+    const style = bannerStyleOf(variant && variant.design);
+    if (style) {
+      const styled = renderStyledBanner(style, variant, {
+        idPrefix: String(banner && banner._id ? banner._id : 'banner'),
+        onCta: opts.onCta,
+        onClose: opts.onClose,
+        closeLabel: opts.closeLabel,
+        siteFonts: this.siteFonts(),
+        getCart: () => this.getCartTotal(),
+      });
+      return { element: styled.element, titleEl: styled.titleEl, applyResponsive: styled.applyResponsive };
+    }
+
+    // Older layouts (bar, stacked, split, image behind text)
     ensureBannerStyles();
     const bannerEl = document.createElement('div');
     bannerEl.className = 'tappd-banner';
@@ -4233,6 +4229,66 @@ export class TappdSDK {
     }
 
     return { element: bannerEl, titleEl, applyResponsive };
+  }
+
+  /** The site's body and heading fonts, for banners set to use the site's fonts. */
+  private siteFonts(): { body: string; heading: string } | null {
+    if (typeof document === 'undefined' || !document.body) return null;
+    try {
+      const body = getComputedStyle(document.body).fontFamily;
+      let heading = '';
+      const candidates = document.querySelectorAll('h1, h2, .h1, .h2');
+      for (let i = 0; i < candidates.length && i < 20; i++) {
+        const el = candidates[i] as HTMLElement;
+        if (el.closest('.tappd-banner')) continue;
+        heading = getComputedStyle(el).fontFamily;
+        break;
+      }
+      return { body, heading: heading || body };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Tell banners the visitor's cart total (free shipping progress), for stores where Tappd can't
+   * read the cart itself. Shopify and WooCommerce carts are read automatically.
+   */
+  setCartTotal(total: number, currency?: string): void {
+    const n = Number(total);
+    this.cartOverride = isFinite(n) && n >= 0 ? { total: n, currency: String(currency || 'USD').toUpperCase() } : null;
+  }
+
+  /** The visitor's cart: set with setCartTotal(), or read from Shopify or WooCommerce. */
+  private async getCartTotal(): Promise<CartTotal | null> {
+    if (this.cartOverride) return this.cartOverride;
+    if (typeof window === 'undefined') return null;
+    const w = window as any;
+    try {
+      if (w.Shopify && w.Shopify.shop) {
+        const rootPath = (w.Shopify.routes && w.Shopify.routes.root) || '/';
+        const res = await fetch(rootPath + 'cart.js', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        if (!res.ok) return null;
+        const cart = await res.json();
+        const currency = cart.currency || (w.Shopify.currency && w.Shopify.currency.active) || 'USD';
+        return { total: Number(cart.total_price || 0) / 100, currency };
+      }
+      const woo = w.wc || w.wcSettings || w.woocommerce_params || /\bwoocommerce/.test(document.body ? document.body.className : '');
+      if (woo) {
+        for (const url of ['/wp-json/wc/store/v1/cart', '/?rest_route=/wc/store/v1/cart']) {
+          const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+          if (!res.ok) continue;
+          const cart = await res.json();
+          const t = cart && cart.totals;
+          if (!t) return null;
+          const minor = t.currency_minor_unit === undefined ? 2 : Number(t.currency_minor_unit);
+          return { total: Number(t.total_items || 0) / Math.pow(10, minor), currency: t.currency_code || 'USD' };
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
   }
 
   /**
