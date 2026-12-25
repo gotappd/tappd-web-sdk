@@ -23,6 +23,7 @@ var __rest = (this && this.__rest) || function (s, e) {
     return t;
 };
 import { renderMessage } from './renderers/messageRenderer';
+import { bannerStyleOf, ensureBannerStyles, renderStyledBanner } from './bannerStyles';
 import { IamGameSession } from './iamGames';
 import { getStyles } from './renderers/styles';
 import { CUSTOMER_SYSTEM_ATTRIBUTE_KEYS, CUSTOMER_SYSTEM_ATTRIBUTE_KEY_LIST, } from './customerSystemAttributeKeys';
@@ -39,6 +40,7 @@ let globalSDKInstance = null;
 export class TappdSDK {
     constructor(config) {
         var _a, _b, _c;
+        this.cartOverride = null;
         this.currentUserId = null;
         this.session = null;
         this.pageTracker = null;
@@ -3538,7 +3540,8 @@ export class TappdSDK {
             bannerEl.id = `tappd-banner-${banner._id}`;
             const applyResponsive = built.applyResponsive;
             // Add animation
-            const animation = config.animation || 'fade';
+            const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            const animation = reduceMotion ? 'none' : (config.animation || 'fade');
             if (animation === 'fade') {
                 bannerEl.style.opacity = '0';
                 bannerEl.style.transition = 'opacity 0.3s ease-out';
@@ -3584,9 +3587,37 @@ export class TappdSDK {
      * Shared by inline banners and floating popups so both look the same.
      */
     buildBannerContent(banner, variant, opts) {
-        // Create banner element
+        // The eight designed styles share one renderer with the editor preview (bannerStyles.ts).
+        const style = bannerStyleOf(variant && variant.design);
+        if (style) {
+            const styled = renderStyledBanner(style, variant, {
+                idPrefix: String(banner && banner._id ? banner._id : 'banner'),
+                onCta: opts.onCta,
+                onClose: opts.onClose,
+                closeLabel: opts.closeLabel,
+                siteFonts: this.siteFonts(),
+                getCart: () => this.getCartTotal(),
+            });
+            return { element: styled.element, titleEl: styled.titleEl, applyResponsive: styled.applyResponsive };
+        }
+        // Older layouts (bar, stacked, split, image behind text)
+        ensureBannerStyles();
         const bannerEl = document.createElement('div');
         bannerEl.className = 'tappd-banner';
+        // Store themes style every h3, p, button, img and empty div on the page (Dawn colours headings
+        // and hides empty divs, which removed the background image). Reset the banner and each of its
+        // parts first, so it shows only its own styles and matches the editor preview.
+        bannerEl.style.setProperty('all', 'initial');
+        const make = (tag) => {
+            const el = document.createElement(tag);
+            el.style.setProperty('all', 'unset');
+            el.style.display = tag === 'button' ? 'inline-block' : 'block';
+            el.style.boxSizing = 'border-box';
+            // Browsers clip image content to the image box by default; `all: unset` drops that.
+            if (tag === 'img')
+                el.style.overflow = 'hidden';
+            return el;
+        };
         const design = variant.design || {};
         const content = variant.content || {};
         const fontSize = design.fontSize || '16px';
@@ -3599,6 +3630,7 @@ export class TappdSDK {
         const hasImage = !!content.imageUrl;
         bannerEl.style.backgroundColor = design.backgroundColor || '#ffffff';
         bannerEl.style.color = design.textColor || '#000000';
+        bannerEl.style.setProperty('--tappd-banner-text', design.textColor || '#000000');
         bannerEl.style.margin = design.margin || '0';
         bannerEl.style.borderRadius = design.borderRadius || '4px';
         bannerEl.style.fontFamily = design.fontFamily || 'Arial, sans-serif';
@@ -3609,9 +3641,9 @@ export class TappdSDK {
         bannerEl.style.overflow = layout === 'horizontal' ? '' : 'hidden';
         // Text block
         let titleEl = null;
-        const textContainer = document.createElement('div');
+        const textContainer = make('div');
         if (content.title) {
-            const title = document.createElement('h3');
+            const title = make('h3');
             title.id = `tappd-banner-title-${banner._id}`;
             title.textContent = content.title;
             titleEl = title;
@@ -3621,7 +3653,7 @@ export class TappdSDK {
             textContainer.appendChild(title);
         }
         if (content.message) {
-            const message = document.createElement('p');
+            const message = make('p');
             message.textContent = content.message;
             message.style.margin = '0';
             textContainer.appendChild(message);
@@ -3629,7 +3661,9 @@ export class TappdSDK {
         // CTA button
         let ctaButton = null;
         if (content.cta && content.cta.text) {
-            ctaButton = document.createElement('button');
+            ctaButton = make('button');
+            ctaButton.type = 'button';
+            ctaButton.className = 'tappd-banner-cta';
             ctaButton.textContent = content.cta.text;
             ctaButton.style.backgroundColor = design.ctaBackgroundColor || '#007bff';
             ctaButton.style.color = design.ctaTextColor || '#ffffff';
@@ -3638,12 +3672,13 @@ export class TappdSDK {
             ctaButton.style.borderRadius = '4px';
             ctaButton.style.cursor = 'pointer';
             ctaButton.style.fontSize = fontSize;
+            ctaButton.style.textAlign = 'center';
             ctaButton.addEventListener('click', () => {
                 opts.onCta(content.cta);
             });
         }
         const makeImage = () => {
-            const img = document.createElement('img');
+            const img = make('img');
             img.src = content.imageUrl;
             img.alt = content.title || '';
             img.style.display = 'block';
@@ -3656,7 +3691,7 @@ export class TappdSDK {
             bannerEl.style.display = 'flex';
             bannerEl.style.alignItems = 'center';
             bannerEl.style.justifyContent = 'space-between';
-            const contentContainer = document.createElement('div');
+            const contentContainer = make('div');
             contentContainer.style.display = 'flex';
             contentContainer.style.alignItems = 'center';
             contentContainer.style.flex = '1';
@@ -3706,7 +3741,7 @@ export class TappdSDK {
         else if (layout === 'split') {
             bannerEl.style.display = 'flex';
             bannerEl.style.alignItems = 'stretch';
-            const body = document.createElement('div');
+            const body = make('div');
             body.style.flex = '1';
             body.style.padding = padding;
             body.style.display = 'flex';
@@ -3721,10 +3756,11 @@ export class TappdSDK {
             // The image fills its side and is cropped to fit; the text decides the height (at least 160px).
             let media = null;
             if (hasImage) {
-                media = document.createElement('div');
+                media = make('div');
                 media.style.position = 'relative';
                 media.style.minHeight = '160px';
                 media.style.flexShrink = '0';
+                media.style.overflow = 'hidden';
                 const img = makeImage();
                 img.style.position = 'absolute';
                 img.style.inset = '0';
@@ -3755,13 +3791,13 @@ export class TappdSDK {
             bannerEl.style.textAlign = align;
             bannerEl.style.gap = '12px';
             if (hasImage) {
-                const bg = document.createElement('div');
+                const bg = make('div');
                 bg.style.position = 'absolute';
                 bg.style.inset = '0';
                 bg.style.backgroundImage = `url("${String(content.imageUrl).replace(/"/g, '%22')}")`;
                 bg.style.backgroundSize = 'cover';
                 bg.style.backgroundPosition = 'center';
-                const tint = document.createElement('div');
+                const tint = make('div');
                 tint.style.position = 'absolute';
                 tint.style.inset = '0';
                 tint.style.backgroundColor = design.backgroundColor || '#000000';
@@ -3780,21 +3816,27 @@ export class TappdSDK {
         // Add close button if dismissible
         if (opts.onClose) {
             const onClose = opts.onClose;
-            const closeButton = document.createElement('button');
-            closeButton.innerHTML = '×';
-            closeButton.style.background = 'none';
-            closeButton.style.border = 'none';
+            const closeButton = make('button');
+            closeButton.className = 'tappd-banner-close';
+            closeButton.textContent = '×';
+            closeButton.style.display = 'inline-flex';
+            closeButton.style.alignItems = 'center';
+            closeButton.style.justifyContent = 'center';
+            closeButton.style.minWidth = '32px';
+            closeButton.style.minHeight = '32px';
+            closeButton.style.flexShrink = '0';
             closeButton.style.fontSize = '24px';
             closeButton.style.cursor = 'pointer';
-            closeButton.style.padding = '0 8px';
+            closeButton.style.padding = '0';
             closeButton.style.color = design.textColor || '#000000';
             if (layout === 'horizontal') {
-                closeButton.style.marginLeft = '16px';
+                closeButton.style.marginLeft = '8px';
+                closeButton.style.lineHeight = '1';
             }
             else {
                 closeButton.style.position = 'absolute';
-                closeButton.style.top = '8px';
-                closeButton.style.right = '8px';
+                closeButton.style.top = '4px';
+                closeButton.style.right = '4px';
                 closeButton.style.lineHeight = '1';
                 closeButton.style.zIndex = '1';
             }
@@ -3806,6 +3848,74 @@ export class TappdSDK {
             bannerEl.appendChild(closeButton);
         }
         return { element: bannerEl, titleEl, applyResponsive };
+    }
+    /** The site's body and heading fonts, for banners set to use the site's fonts. */
+    siteFonts() {
+        if (typeof document === 'undefined' || !document.body)
+            return null;
+        try {
+            const body = getComputedStyle(document.body).fontFamily;
+            let heading = '';
+            const candidates = document.querySelectorAll('h1, h2, .h1, .h2');
+            for (let i = 0; i < candidates.length && i < 20; i++) {
+                const el = candidates[i];
+                if (el.closest('.tappd-banner'))
+                    continue;
+                heading = getComputedStyle(el).fontFamily;
+                break;
+            }
+            return { body, heading: heading || body };
+        }
+        catch (_a) {
+            return null;
+        }
+    }
+    /**
+     * Tell banners the visitor's cart total (free shipping progress), for stores where Tappd can't
+     * read the cart itself. Shopify and WooCommerce carts are read automatically.
+     */
+    setCartTotal(total, currency) {
+        const n = Number(total);
+        this.cartOverride = isFinite(n) && n >= 0 ? { total: n, currency: String(currency || 'USD').toUpperCase() } : null;
+    }
+    /** The visitor's cart: set with setCartTotal(), or read from Shopify or WooCommerce. */
+    getCartTotal() {
+        return __awaiter(this, void 0, void 0, function* () {
+            if (this.cartOverride)
+                return this.cartOverride;
+            if (typeof window === 'undefined')
+                return null;
+            const w = window;
+            try {
+                if (w.Shopify && w.Shopify.shop) {
+                    const rootPath = (w.Shopify.routes && w.Shopify.routes.root) || '/';
+                    const res = yield fetch(rootPath + 'cart.js', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                    if (!res.ok)
+                        return null;
+                    const cart = yield res.json();
+                    const currency = cart.currency || (w.Shopify.currency && w.Shopify.currency.active) || 'USD';
+                    return { total: Number(cart.total_price || 0) / 100, currency };
+                }
+                const woo = w.wc || w.wcSettings || w.woocommerce_params || /\bwoocommerce/.test(document.body ? document.body.className : '');
+                if (woo) {
+                    for (const url of ['/wp-json/wc/store/v1/cart', '/?rest_route=/wc/store/v1/cart']) {
+                        const res = yield fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+                        if (!res.ok)
+                            continue;
+                        const cart = yield res.json();
+                        const t = cart && cart.totals;
+                        if (!t)
+                            return null;
+                        const minor = t.currency_minor_unit === undefined ? 2 : Number(t.currency_minor_unit);
+                        return { total: Number(t.total_items || 0) / Math.pow(10, minor), currency: t.currency_code || 'USD' };
+                    }
+                }
+            }
+            catch (_a) {
+                return null;
+            }
+            return null;
+        });
     }
     /**
      * Dismiss banner element

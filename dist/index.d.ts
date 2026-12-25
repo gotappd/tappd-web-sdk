@@ -121,6 +121,7 @@ export interface EventProperties {
     [key: string]: any;
 }
 export declare class TappdSDK {
+    private cartOverride;
     private appId;
     private apiUrl;
     private autoTrack;
@@ -707,6 +708,15 @@ export declare class TappdSDK {
      * Shared by inline banners and floating popups so both look the same.
      */
     private buildBannerContent;
+    /** The site's body and heading fonts, for banners set to use the site's fonts. */
+    private siteFonts;
+    /**
+     * Tell banners the visitor's cart total (free shipping progress), for stores where Tappd can't
+     * read the cart itself. Shopify and WooCommerce carts are read automatically.
+     */
+    setCartTotal(total: number, currency?: string): void;
+    /** The visitor's cart: set with setCartTotal(), or read from Shopify or WooCommerce. */
+    private getCartTotal;
     /**
      * Dismiss banner element
      */
