@@ -29,11 +29,13 @@ import { getStyles } from './renderers/styles';
 import { CUSTOMER_SYSTEM_ATTRIBUTE_KEYS, CUSTOMER_SYSTEM_ATTRIBUTE_KEY_LIST, } from './customerSystemAttributeKeys';
 import { recordLocalTouch, getTouchesForConversion, flushAttributionSync, syncIdentifyMerge, } from './attributionStore';
 import { sortInAppMessagesByPriority } from './iamDisplayPriority';
+import { emptyPacingState, normalizePacingMode, parsePacingState, pickPacedMessage, recordPacedMessage, touchPacing, } from './iamPacing';
 import { SignupForms } from './forms/signupForms';
 import { InlineForms } from './forms/inlineForms';
 import { FloatingPopups } from './popups/floatingPopups';
 import { readPreviewToken, isInlineEligible, withView } from './popups/rules';
 import { PopupBrowserState, hintsOf } from './popups/browserState';
+import { storageGet, storageSet } from './forms/storage';
 import { TappdInbox } from './inbox/inbox';
 // Global reference to SDK instance for href="tappd.closeIAM()" support
 let globalSDKInstance = null;
@@ -216,6 +218,7 @@ export class TappdSDK {
         // Initialize anonymous ID (persists across sessions)
         this.anonymousId = this.getOrCreateAnonymousId();
         this.startNewSession();
+        this.touchPacingSession();
         if (this.listenersInstalled) {
             // Consent was revoked and granted again: listeners are still installed, so resume.
             if (this.autoTrack)
@@ -453,6 +456,29 @@ export class TappdSDK {
         if (this.session) {
             this.session.lastActivityAt = Date.now();
         }
+        this.touchPacingSession();
+    }
+    /** In-app pacing state. Read from storage every time: other tabs share the session. */
+    readPacing() {
+        return parsePacingState(storageGet(window.localStorage, TappdSDK.PACING_KEY));
+    }
+    writePacing(state) {
+        storageSet(window.localStorage, TappdSDK.PACING_KEY, JSON.stringify(state));
+    }
+    /** Activity for in-app pacing: keeps its session going across page loads, or starts a new one. */
+    touchPacingSession() {
+        if (!this.running || !this.enableInAppMessages)
+            return;
+        this.writePacing(touchPacing(this.readPacing(), Date.now(), this.sessionTimeout * 60 * 1000));
+    }
+    /** The API sends the workspace's setting with the messages. Older APIs don't: keep what we have. */
+    applyPacingMode(raw) {
+        if (raw == null)
+            return;
+        const state = this.readPacing();
+        const mode = normalizePacingMode(raw);
+        if (state.mode !== mode)
+            this.writePacing(Object.assign(Object.assign({}, state), { mode }));
     }
     /**
      * Setup auto tracking
@@ -840,7 +866,7 @@ export class TappdSDK {
      */
     track(eventName, properties) {
         return __awaiter(this, void 0, void 0, function* () {
-            var _a, _b, _c, _d;
+            var _a, _b, _c, _d, _e;
             if (this.deferUntilConsent(() => { this.track(eventName, properties).catch(() => { }); }))
                 return;
             (_a = this.signupForms) === null || _a === void 0 ? void 0 : _a.onEvent(eventName);
@@ -886,7 +912,8 @@ export class TappdSDK {
                 // Clean old events (older than 1 hour)
                 this.cleanOldEvents();
                 // Handle personalized in-app messages returned from trackEvent
-                if (((_d = response === null || response === void 0 ? void 0 : response.data) === null || _d === void 0 ? void 0 : _d.inAppMessages) && Array.isArray(response.data.inAppMessages)) {
+                this.applyPacingMode((_d = response === null || response === void 0 ? void 0 : response.data) === null || _d === void 0 ? void 0 : _d.inAppPacing);
+                if (((_e = response === null || response === void 0 ? void 0 : response.data) === null || _e === void 0 ? void 0 : _e.inAppMessages) && Array.isArray(response.data.inAppMessages)) {
                     this.log(`[Tappd SDK] Received ${response.data.inAppMessages.length} personalized message(s) from event tracking`);
                     // Add messages to cache
                     response.data.inAppMessages.forEach((msg) => {
@@ -1121,6 +1148,10 @@ export class TappdSDK {
         this.anonymousId = this.getOrCreateAnonymousId();
         this.pageTracker = null;
         this.startNewSession();
+        // The next person starts with nothing shown; the workspace's setting stays.
+        if (this.enableInAppMessages)
+            this.writePacing(emptyPacingState(this.readPacing().mode));
+        this.touchPacingSession();
         // Stop polling
         this.stopMessagePolling();
         // Clear activity timer
@@ -1500,7 +1531,7 @@ export class TappdSDK {
      */
     getInAppMessages() {
         return __awaiter(this, arguments, void 0, function* (forceRefresh = false) {
-            var _a;
+            var _a, _b;
             if (!this.running)
                 return [];
             // Filter expired messages from cache
@@ -1558,6 +1589,7 @@ export class TappdSDK {
                 }
                 const result = yield response.json();
                 const messages = ((_a = result.data) === null || _a === void 0 ? void 0 : _a.messages) || [];
+                this.applyPacingMode((_b = result.data) === null || _b === void 0 ? void 0 : _b.inAppPacing);
                 // Filter out expired messages (API should already filter, but double-check)
                 const now = new Date();
                 const validMessages = messages.filter((msg) => {
@@ -1746,6 +1778,10 @@ export class TappdSDK {
                 // Mark as shown (persisted across sessions)
                 this.shownMessages.add(message._id);
                 this.saveShownMessages();
+                // Uses up a turn in this session (tests don't)
+                if (!isTest) {
+                    this.writePacing(recordPacedMessage(this.readPacing(), message, Date.now(), Array.from(this.messageCache.values())));
+                }
                 // Track viewed event
                 yield this.trackMessageEvent(message._id, 'viewed', {});
                 // Mark as delivered in API
@@ -1782,8 +1818,16 @@ export class TappdSDK {
         });
         if (candidates.length === 0)
             return null;
-        const sorted = sortInAppMessagesByPriority(candidates);
-        return sorted[0] || null;
+        return this.takePacedTurn(candidates);
+    }
+    /**
+     * The message whose turn it is: highest priority first, within what the workspace's in-app
+     * pacing setting allows this session (see iamPacing.ts).
+     */
+    takePacedTurn(candidates) {
+        const { message, state } = pickPacedMessage(sortInAppMessagesByPriority(candidates), this.readPacing(), Date.now(), (eventName) => this.recentEvents.get(eventName));
+        this.writePacing(state);
+        return message;
     }
     /**
      * Trigger a specific in-app message by ID (e.g. from push payload).
@@ -2487,8 +2531,9 @@ export class TappdSDK {
             }
             // Display highest-priority waiting message (one-at-a-time queue)
             if (messagesToDisplay.length > 0 && !this.activeMessageId) {
-                const sorted = sortInAppMessagesByPriority(messagesToDisplay);
-                yield this.displayInAppMessage(sorted[0]);
+                const next = this.takePacedTurn(messagesToDisplay);
+                if (next)
+                    yield this.displayInAppMessage(next);
             }
             // Remove displayed messages from waiting list
             for (const messageId of waitingMessageIds) {
@@ -4041,6 +4086,7 @@ export class TappdSDK {
     }
 }
 TappdSDK.CONSENT_KEY = '_tappd_consent';
+TappdSDK.PACING_KEY = '_tappd_iam_pacing';
 TappdSDK.MAX_PENDING_CALLS = 50;
 /**
  * Web Push Methods

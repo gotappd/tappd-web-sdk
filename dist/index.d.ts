@@ -182,6 +182,7 @@ export declare class TappdSDK {
     /** identify/track calls made while consent is pending; replayed on grant. */
     private pendingCalls;
     private static readonly CONSENT_KEY;
+    private static readonly PACING_KEY;
     /** Content card inbox (src/inbox), created on first use of `inbox`. */
     private inboxClient;
     private static readonly MAX_PENDING_CALLS;
@@ -233,6 +234,13 @@ export declare class TappdSDK {
      * Update session activity
      */
     private updateSessionActivity;
+    /** In-app pacing state. Read from storage every time: other tabs share the session. */
+    private readPacing;
+    private writePacing;
+    /** Activity for in-app pacing: keeps its session going across page loads, or starts a new one. */
+    private touchPacingSession;
+    /** The API sends the workspace's setting with the messages. Older APIs don't: keep what we have. */
+    private applyPacingMode;
     /**
      * Setup auto tracking
      */
@@ -419,6 +427,11 @@ export declare class TappdSDK {
      * Does not display — caller must call displayInAppMessage.
      */
     private pickNextEligibleMessage;
+    /**
+     * The message whose turn it is: highest priority first, within what the workspace's in-app
+     * pacing setting allows this session (see iamPacing.ts).
+     */
+    private takePacedTurn;
     /**
      * Trigger a specific in-app message by ID (e.g. from push payload).
      * Uses the existing getInAppMessages + displayInAppMessage pipeline so
